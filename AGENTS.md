@@ -47,4 +47,4 @@ Run the typecheck and both test suites before every commit.
 
 - Host rollup: `setoff-1` (override with `HUSHBOOK_HOST`). Hushbook posts start with the magic `HSHB` and are
   no-ops for qledger-v1.
-- Explorer: https://explore.qore.network (toggle Testnet).
+- Explorer: https://dashboard.qorechain.io/explorer

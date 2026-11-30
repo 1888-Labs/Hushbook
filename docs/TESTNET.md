@@ -1,7 +1,7 @@
 # Hushbook on the QoreChain testnet
 
-Every step below is a real transaction on `qorechain-diana`, hybrid-signed (secp256k1 + ML-DSA-87). Links go to
-the explorer; explorer: https://dashboard.qorechain.io/explorer.
+Every step below is a real transaction on `qorechain-diana`, hybrid-signed (secp256k1 + ML-DSA-87). Each hash
+links to the QoreChain explorer (https://dashboard.qorechain.io/explorer).
 
 Host rollup: **`setoff-1`** (based, qledger-v1). Market **`hb-1`**: *"Will QoreChain testnet pass block
 11,500,000 before 3 Dec 2026 00:00 UTC?"*
