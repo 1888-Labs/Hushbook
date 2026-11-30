@@ -6,3 +6,6 @@ app/node_modules/
 *.mnemonic
 .env
 .env.*
+
+# private notes (funding, setup): never pushed
+*.local.md
