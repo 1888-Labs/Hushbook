@@ -17,7 +17,7 @@ export const HOST = process.env.HUSHBOOK_HOST ?? "setoff-1";
 export const REST_NODES = (process.env.HUSHBOOK_REST ?? "https://api-testnet.qore.host,https://api-testnet-2.qore.host").split(",");
 export const RPC_NODES = (process.env.HUSHBOOK_RPC ?? "https://rpc-testnet.qore.host,https://rpc-testnet-2.qore.host").split(",");
 
-export const EXPLORER_TX = "https://explore.qore.network/qorechain-diana/tx/";
+export const EXPLORER_TX = "https://dashboard.qorechain.io/explorer/tx/";
 
 /** Keys and local state. Never inside the repository. */
 export const DIR = process.env.HUSHBOOK_DIR ?? path.join(os.homedir(), ".config", "hushbook");
