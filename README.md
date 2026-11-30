@@ -1,0 +1,91 @@
+# Hushbook
+
+**A post-quantum private order book sidechain on QoreChain, with a watchtower that replays every batch.**
+
+Built for the [QoreChain Developer Fest](https://build.qorechain.io) (Build Before Q-Day), category **Protocol Builders**.
+Network: QoreChain testnet `qorechain-diana` only. Test QOR has no value.
+
+> Status: in active development during the fest (30 Nov – 2 Dec 2026).
+
+## The problem
+
+On a public chain, everyone sees your order before it trades. That is what front-running and MEV feed on.
+A rollup can hide order flow, but then nobody outside can check that the operator matched orders honestly.
+On top of that, most chains sign and encrypt with ECDSA and classical key exchange, both of which a large
+quantum computer breaks.
+
+## What Hushbook does
+
+Hushbook is a YES/NO outcome market (one question, shares that pay 1 QOR if their side wins) run as a
+private sidechain:
+
+1. **Sealed orders.** A trader encrypts each order with **ML-KEM-1024** to the operator and the watchtowers,
+   using their keys from QoreChain's on-chain KEM registry, and posts it to a based rollup inbox on QoreChain.
+   The public sees ciphertext only.
+2. **Order fixed by the chain.** The inbox is based: QoreChain orders every post, so the operator cannot
+   reorder, insert ahead of or drop an order.
+3. **Deterministic matching.** A Rust engine matches orders in that exact order (price-time priority, every
+   fill at the maker's price) and the operator posts a Hushbook batch: a public header with the state root and
+   fills root, signed with **ML-DSA-87** using the operator's key registered on chain, plus a sealed body.
+4. **Watchtower.** Each watchtower opens the same orders, runs the same engine and compares roots. A
+   mismatch produces a signed **fraud alert** on chain naming the exact fill that differs.
+5. **Withdrawals.** Funds sit in the venue's qledger-v1 account on the host rollup. A withdrawal is a
+   qledger-v1 withdrawal signed with the venue's ML-DSA-44 key; once the host batch is final, anyone
+   executes it on QoreChain with a Merkle proof.
+6. **Settlement receipt.** One JSON file proves a Hushbook batch is settled on QoreChain; verification
+   re-reads everything from the chain and fails if one hex digit changes.
+
+```
+ Traders ──deposit (public)──────────────┐
+    │                                     ▼
+    └──sealed order (ML-KEM-1024)──► QoreChain based inbox  ◄── the chain fixes the order
+                                          │
+                ┌─────────────────────────┴──────────────────────────┐
+                ▼                                                    ▼
+   Operator (Rust engine)                               Watchtower (same Rust engine)
+   header: roots, ML-DSA-87 signed  ──posted──►         replays, compares roots
+   body: fills, sealed                                  ✓ honest   ✗ signed fraud alert
+                │
+                ▼
+   venue withdrawal (qledger-v1, ML-DSA-44) ──host batch final──► paid on QoreChain (Merkle proof)
+```
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `engine/` | Rust crate `hushbook-engine`: the order book, matching and state/fills Merkle roots. Used by the operator and the watchtower. |
+| `app/` | TypeScript (`@qorechain/rdk`): keys, sealing, posting, matcher, watchtower, host replay, withdrawals and receipts. |
+| `THREAT_MODEL.md` | What Hushbook protects, against whom, and what it does not. |
+
+## Quick start
+
+Requirements: Rust 1.80+, Node.js 20+.
+
+```sh
+# 1. the engine
+cd engine && cargo test && cargo build --release && cd ..
+
+# 2. the app
+cd app && npm install
+npx tsx src/cli.ts keys        # creates 4 testnet accounts in ~/.config/hushbook (never printed)
+```
+
+Fund the printed addresses with test QOR (faucet: https://dashboard.qorechain.io/faucet), then:
+
+```sh
+npx tsx src/cli.ts register                 # operator + watchtower publish ML-KEM-1024 keys
+npx tsx src/cli.ts genesis                  # publish the market
+npx tsx src/cli.ts deposit ana 2
+npx tsx src/cli.ts deposit ben 2
+npx tsx src/cli.ts order ana yes 0.60 2
+npx tsx src/cli.ts order ben no 0.45 2
+npx tsx src/cli.ts match --once             # operator: one batch
+npx tsx src/cli.ts watch --once             # watchtower: verify it
+```
+
+Run `npx tsx src/cli.ts help` for every command.
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE).
