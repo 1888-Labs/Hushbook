@@ -9,3 +9,19 @@ app/node_modules/
 
 # private notes (funding, setup): never pushed
 *.local.md
+
+# Hushbook keys and local state live in ~/.config/hushbook. If a copy ever
+# lands in the repo, keep it out of git.
+.hushbook/
+hushbook-keys/
+operator.json
+watchtower.json
+ana.json
+ben.json
+*-state.json
+inbox-*.json
+host-*.json
+claimed-*.json
+*.pem
+*.key
+*.seed
