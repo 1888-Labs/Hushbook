@@ -1,0 +1,8 @@
+# build output
+engine/target/
+app/node_modules/
+
+# never commit keys or local state (they live in ~/.config/hushbook)
+*.mnemonic
+.env
+.env.*
