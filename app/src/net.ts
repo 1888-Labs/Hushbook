@@ -7,6 +7,8 @@ import { REST_NODES } from "./config.ts";
 export const netStats = { requests: 0, failovers: 0, retries: 0, lastError: "" as string, byNode: {} as Record<string, number> };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const ATTEMPTS = Number(process.env.HUSHBOOK_NET_ATTEMPTS ?? 12);
+const TIMEOUT_MS = Number(process.env.HUSHBOOK_NET_TIMEOUT_MS ?? 15_000);
 
 function rewrite(url: string, node: string): string {
   for (const n of REST_NODES) if (url.startsWith(n)) return node + url.slice(n.length);
@@ -17,7 +19,7 @@ export const failoverFetch: typeof fetch = async (input, init) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (!REST_NODES.some((n) => url.startsWith(n))) return fetch(input, init);
   let last: unknown;
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const node = REST_NODES[attempt % REST_NODES.length]!;
     if (attempt > 0) {
       if (attempt % REST_NODES.length === 0) {
@@ -28,13 +30,17 @@ export const failoverFetch: typeof fetch = async (input, init) => {
     netStats.requests++;
     netStats.byNode[node] = (netStats.byNode[node] ?? 0) + 1;
     try {
-      const res = await fetch(rewrite(url, node), init);
+      // A node that has not answered within the timeout is treated as down.
+      const res = await fetch(rewrite(url, node), { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
       if (res.status === 429 || res.status >= 500) {
         last = new Error(`${node} answered ${res.status}`);
         netStats.lastError = String((last as Error).message);
         continue;
       }
-      return res;
+      // Read the body here, so a connection dropped mid-response is retried
+      // on the other node instead of failing later in the caller.
+      const body = await res.arrayBuffer();
+      return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
     } catch (e) {
       last = e;
       netStats.lastError = `${node}: ${(e as Error).message}`;
