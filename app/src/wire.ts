@@ -118,8 +118,24 @@ export type Decoded =
 // ---------------------------------------------------------------------------
 // Sealing (ML-KEM-1024 envelopes from the RDK)
 
+/**
+ * Plaintexts are padded with spaces to a multiple of this many bytes before
+ * sealing, so the ciphertext length does not reveal an order's side, price or
+ * size (a 2-share order and a 999,999-share order seal to the same length).
+ * JSON.parse ignores the trailing spaces, so older posts still decode.
+ */
+export const SEAL_PAD = 256;
+
+export function pad(json: string): Uint8Array {
+  const b = utf8(json);
+  const len = Math.ceil(Math.max(b.length, 1) / SEAL_PAD) * SEAL_PAD;
+  const out = new Uint8Array(len).fill(0x20);
+  out.set(b);
+  return out;
+}
+
 export function seal(recipients: { member: string; encapsulationKey: Uint8Array | string }[], plaintext: unknown): Uint8Array {
-  return sealEnvelope({ chainId: CHAIN_ID, rollupId: HOST, epoch: 0, recipients, plaintext: utf8(JSON.stringify(plaintext)) });
+  return sealEnvelope({ chainId: CHAIN_ID, rollupId: HOST, epoch: 0, recipients, plaintext: pad(JSON.stringify(plaintext)) });
 }
 
 export function unseal<T>(envelope: Uint8Array, member: string, kemSeed: string): T {

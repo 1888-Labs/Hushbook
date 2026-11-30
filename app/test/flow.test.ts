@@ -84,6 +84,16 @@ test("signed headers verify only with the right key and the exact bytes", () => 
   assert.ok(d.kind === "header" && !verifySigned({ ...d, kind: "alert" }, kp.publicKey));
 });
 
+test("sealed intents have the same length whatever their contents", () => {
+  const small = encodeSealed(g.market, seal(recips, { type: "order", id: "x", side: "yes", price: 1, size: 1 }));
+  const big = encodeSealed(g.market, seal(recips, { type: "order", id: "order-with-a-longer-id-0123456", side: "no", price: 99, size: 999_999 }));
+  const cancel = encodeSealed(g.market, seal(recips, { type: "cancel", id: "x" }));
+  const withdraw = encodeSealed(g.market, seal(recips, { type: "withdraw", amount: 123_456_789 }));
+  assert.equal(small.length, big.length);
+  assert.equal(small.length, cancel.length, "an observer cannot tell an order from a cancel");
+  assert.equal(small.length, withdraw.length, "or from a withdrawal request");
+});
+
 test("non-Hushbook bytes are ignored", () => {
   assert.equal(decode(new Uint8Array([1, 1, 2, 3])), undefined);
   assert.equal(decode(encodeQledgerDeposit(venue, 5)), undefined);
