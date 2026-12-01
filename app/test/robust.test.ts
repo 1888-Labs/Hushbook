@@ -1,6 +1,7 @@
 // Offline tests for the parts that keep a live run honest when the network is
 // not: broadcasting without duplicates, replaying the host from one fetch, and
-// proving a receipt through a later anchored host batch.
+// proving a receipt through a later anchored host batch, and rejecting a
+// receipt when a member has posted a fraud alert for that batch.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -9,8 +10,11 @@ import {
   qledgerKeypairFromSeed, signQledgerTx, type QledgerEntry,
 } from "@qorechain/rdk";
 import { entriesFor } from "../src/host.ts";
+import { hushbookPosts, type Entry } from "../src/inbox.ts";
 import { isNetworkError, sendSafely, type SendDeps } from "../src/post.ts";
-import { inboxCovered } from "../src/receipt.ts";
+import { hasMemberFraudAlert, inboxCovered } from "../src/receipt.ts";
+import { encodeSigned, type Alert, type Header } from "../src/wire.ts";
+import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 
 // ---- sendSafely --------------------------------------------------------------
 
@@ -138,4 +142,45 @@ test("a receipt covers a header only through the right host batches", () => {
   assert.ok(!inboxCovered(r, b(132, 2862, 2926, "rejected"), b(133, 2926, 2940)), "consuming batch rejected");
   assert.ok(!inboxCovered(r, b(132, 2862, 2926), b(133, 2926, 2940, "finalized", "cd".repeat(32))), "anchored root differs");
   assert.ok(!inboxCovered(r, b(131, 2862, 2926), b(133, 2926, 2940)), "batch facts for the wrong index");
+});
+
+// ---- a fraud alert fails the receipt even when settlement is fine -----------
+
+const OP = "qor1operatorxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+const WT = "qor1watchtowerxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+const OUT = "qor1outsiderxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+
+function post(seq: number, poster: string, payload: Uint8Array): Entry {
+  return { seq, height: seq, poster, payload };
+}
+
+test("a member fraud alert fails noFraudAlert; an outsider or another batch does not", () => {
+  const kp = ml_dsa87.keygen(randomBytes(32));
+  const alert: Alert = {
+    v: 1, chainId: "qorechain-diana", host: "setoff-1", market: "hb-1", n: 3, headerSeq: 2890,
+    claimedStateRoot: "d37a431d", honestStateRoot: "9f0294df",
+    claimedFillsRoot: "fc09b08a", honestFillsRoot: "de903163",
+    watchtower: WT,
+  };
+  const header: Header = {
+    v: 1, chainId: "qorechain-diana", host: "setoff-1", market: "hb-1", n: 3,
+    from: 2880, to: 2890, prevStateRoot: "aa", stateRoot: "d37a431d", fillsRoot: "fc09b08a",
+    fills: 1, payouts: 0, bodyHash: "bb",
+  };
+  const receipt = { n: 3, market: "hb-1", members: [OP, WT] };
+  const signed = (kind: "alert" | "header", json: Alert | Header) => encodeSigned(kind, json, kp.secretKey);
+
+  // Batch 3 on testnet: settled and signed, but the watchtower's alert makes the receipt invalid.
+  const caught = hushbookPosts([post(2892, WT, signed("alert", alert))]);
+  assert.equal(hasMemberFraudAlert(receipt, caught), true, "member alert for this batch");
+  const checks = { hostSettlement: true, inboxInclusion: true, postedByOperator: true, operatorSignature: true, noFraudAlert: !hasMemberFraudAlert(receipt, caught) };
+  assert.equal(Object.values(checks).every(Boolean), false, "one failed check makes the receipt NOT VALID");
+  assert.equal(checks.noFraudAlert, false);
+
+  assert.equal(hasMemberFraudAlert(receipt, hushbookPosts([post(2892, OUT, signed("alert", alert))])), false, "an outsider is not a member");
+  assert.equal(hasMemberFraudAlert(receipt, hushbookPosts([post(2892, WT, signed("alert", { ...alert, n: 2 }))])), false, "alert for another batch");
+  assert.equal(hasMemberFraudAlert(receipt, hushbookPosts([post(2892, WT, signed("alert", { ...alert, market: "hb-other" }))])), false, "alert for another market");
+  assert.equal(hasMemberFraudAlert(receipt, hushbookPosts([post(2891, OP, signed("header", header))])), false, "a signed header is not an alert");
+  assert.equal(hasMemberFraudAlert(receipt, hushbookPosts([post(2893, "qor1someone", new Uint8Array([1, 2, 3]))])), false, "non-Hushbook bytes are ignored");
+  assert.equal(hasMemberFraudAlert(receipt, []), false, "silence means no alert");
 });
