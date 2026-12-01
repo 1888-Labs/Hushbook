@@ -1,12 +1,13 @@
-// Offline tests for the watchtower's pure decision logic.
-// We re-express the header / root checks that watchtower.ts applies so that
-// regressions in batch chaining, signature domain separation and root
-// comparison are caught without a live chain.
+// Offline tests for the watchtower's pure decision logic: the real header / root
+// checks from watchtower.ts, so regressions in batch chaining, signature domain
+// separation and root comparison are caught without a live chain.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
+import { CHAIN_ID, HOST } from "../src/config.ts";
 import { runEngine } from "../src/engine.ts";
+import { headerProblems, rootProblems } from "../src/watchtower.ts";
 import {
   decode,
   encodeSigned,
@@ -16,8 +17,6 @@ import {
   type Genesis,
 } from "../src/wire.ts";
 
-const CHAIN_ID = "qorechain-diana";
-const HOST = "setoff-1";
 const MARKET = "hb-test";
 const OP = "qor1operatorxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 const WT = "qor1watchtowerxxxxxxxxxxxxxxxxxxxxxxxxxxx";
@@ -39,37 +38,6 @@ function baseHeader(overrides: Partial<Header> = {}): Header {
     bodyHash: "cc".repeat(32),
     ...overrides,
   };
-}
-
-/** Mirror of the private headerProblems checks in watchtower.ts */
-function headerProblems(
-  h: Header,
-  headerSeq: number,
-  signatureOk: boolean,
-  prev: { n: number; verifiedTo: number },
-): string[] {
-  const problems: string[] = [];
-  if (!signatureOk) problems.push("ML-DSA-87 signature does not verify against the operator's registered key");
-  if (h.chainId !== CHAIN_ID || h.host !== HOST) problems.push("header is for another chain or host");
-  if (h.n !== prev.n + 1) problems.push(`batch ${h.n} follows batch ${prev.n}`);
-  if (h.from !== prev.verifiedTo) problems.push(`range starts at ${h.from}, last verified range ended at ${prev.verifiedTo}`);
-  if (h.to >= headerSeq) problems.push("range reaches past the header itself");
-  return problems;
-}
-
-/** Mirror of rootProblems */
-function rootProblems(h: Header, honest: { prev_state_root: string; state_root: string; fills_root: string }): string[] {
-  const problems: string[] = [];
-  if (h.prevStateRoot !== honest.prev_state_root) {
-    problems.push(`previous root ${h.prevStateRoot.slice(0, 8)} is not the verified ${honest.prev_state_root.slice(0, 8)}`);
-  }
-  if (h.stateRoot !== honest.state_root) {
-    problems.push(`state root ${h.stateRoot.slice(0, 8)}, honest replay gives ${honest.state_root.slice(0, 8)}`);
-  }
-  if (h.fillsRoot !== honest.fills_root) {
-    problems.push(`fills root ${h.fillsRoot.slice(0, 8)}, honest replay gives ${honest.fills_root.slice(0, 8)}`);
-  }
-  return problems;
 }
 
 test("headerProblems accepts a well-formed first batch", () => {

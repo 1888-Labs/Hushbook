@@ -45,7 +45,7 @@ type Me = ReturnType<typeof load>;
 type Honest = ReturnType<typeof runEngine>;
 
 /** Everything wrong with a header before replaying it: signature, chain, batch number and range. */
-function headerProblems(h: Header, headerSeq: number, signatureOk: boolean, ws: WatchState): string[] {
+export function headerProblems(h: Header, headerSeq: number, signatureOk: boolean, ws: Pick<WatchState, "n" | "verifiedTo">): string[] {
   const problems: string[] = [];
   if (!signatureOk) problems.push("ML-DSA-87 signature does not verify against the operator's registered key");
   if (h.chainId !== CHAIN_ID || h.host !== HOST) problems.push("header is for another chain or host");
@@ -56,7 +56,7 @@ function headerProblems(h: Header, headerSeq: number, signatureOk: boolean, ws: 
 }
 
 /** Where the header's roots differ from the honest replay. */
-function rootProblems(h: Header, honest: Honest): string[] {
+export function rootProblems(h: Header, honest: Pick<Honest, "prev_state_root" | "state_root" | "fills_root">): string[] {
   const problems: string[] = [];
   if (h.prevStateRoot !== honest.prev_state_root) problems.push(`previous root ${short(h.prevStateRoot)} is not the verified ${short(honest.prev_state_root)}`);
   if (h.stateRoot !== honest.state_root) problems.push(`state root ${short(h.stateRoot)}, honest replay gives ${short(honest.state_root)}`);
