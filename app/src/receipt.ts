@@ -126,7 +126,7 @@ export function printVerification(r: HushbookReceipt, res: Awaited<ReturnType<ty
   const where = `  header at inbox ${r.headerSeq}, settled by ${r.host} batch ${r.consumedBy ?? r.hostBatch}${anchoredBy}, state root ${short(r.header.stateRoot)}`;
   console.log(c.b(`Hushbook receipt: market ${r.market}, batch ${r.n}`) + c.d(where));
   console.log(`  verified against the chain: ${res.valid ? c.g("VALID") : c.r("NOT VALID")}`);
-  for (const [k, ok] of Object.entries(res.checks)) console.log(`    ${ok ? c.g("✓") : c.r("✗")} ${k}`);
-  const hostChecks = Object.entries(res.hostChecks).map(([k, ok]) => (ok ? "✓ " : "✗ ") + k).join("  ");
+  for (const [k, ok] of Object.entries(res.checks)) console.log(`    ${ok ? c.g("\u2713") : c.r("\u2717")} ${k}`);
+  const hostChecks = Object.entries(res.hostChecks).map(([k, ok]) => (ok ? "\u2713 " : "\u2717 ") + k).join("  ");
   console.log(c.d(`    host receipt: ${hostChecks}`));
 }
