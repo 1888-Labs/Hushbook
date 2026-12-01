@@ -4,7 +4,7 @@
 // That makes the watchtower a host watchtower too, and it gives traders the
 // data they need to execute their withdrawal on QoreChain.
 import {
-  QledgerLedger, bytesToHex, executeQledger, fetchQledgerEntries, hexToBytes, qledgerAccumulate, qledgerWithdrawalProof,
+  QledgerLedger, bytesToHex, executeQledger, fetchQledgerEntries, hexToBytes, planQledgerBatch, qledgerAccumulate, qledgerWithdrawalProof,
 } from "@qorechain/rdk";
 import { CHAIN_ID, HOST } from "./config.ts";
 import { load, rest, type Role } from "./keys.ts";
@@ -106,4 +106,40 @@ export async function claim(role: Role) {
     }
   }
   if (!found) console.log(c.y(`  no Hushbook withdrawal to ${role} has been settled by a host batch yet`));
+}
+
+// The host is a based rollup: any account with a submitter bond may settle its
+// next batch, so Hushbook's operator does not depend on the host's creator to
+// get its withdrawals paid. A wrong batch would forfeit the bond to a challenger.
+
+/** Post (or add to) the operator's submitter bond on the host rollup. */
+export async function hostBond(uqor: number) {
+  const me = load("operator").address;
+  const { tx } = await client("operator");
+  check(await tx.bondRollupSubmitter({ rollupId: HOST, amount: String(uqor) }, { fee: "auto" }), `operator: submitter bond ${qor(uqor)} on ${HOST}`);
+  const b = await rest.getSubmitterBond(HOST, me);
+  console.log(`  bond on ${HOST}: ${qor(b.amount)}, ${b.pending} batches pending`);
+}
+
+/** Withdraw the operator's whole submitter bond (a challenge window after its last batch). */
+export async function hostUnbond() {
+  const { tx } = await client("operator");
+  check(await tx.unbondRollupSubmitter({ rollupId: HOST }, { fee: "auto" }), `operator: submitter bond withdrawn from ${HOST}`);
+}
+
+/** Settle the host's next batch: replay, plan from the verified ledger, submit, replay again. */
+export async function hostSubmit() {
+  const me = load("operator").address;
+  const hs = await replayHost();
+  const latest = await rest.getLatestBatch(HOST).catch(() => undefined);
+  if (latest && Number(latest.batchIndex) !== hs.batch) throw new Error(`replay is at host batch ${hs.batch}, the chain at ${latest.batchIndex}: run host first`);
+  if (hs.mismatches.length) throw new Error(`the host replay found ${hs.mismatches.length} mismatches: not building on that state`);
+  const ledger = new QledgerLedger();
+  for (const a of hs.accounts) ledger.set(hexToBytes(a.id), BigInt(a.balance), BigInt(a.nonce));
+  const plan = await planQledgerBatch(rest, { chainId: CHAIN_ID, rollupId: HOST, submitter: me, ledger });
+  const i = plan.input;
+  console.log(`  host batch ${i.batchIndex}: inbox ${hs.consumed + 1}..${i.inboxEnd}, ${plan.entries.length} entries, ${plan.result.withdrawals.length} withdrawals, state root ${short(bytesToHex(i.stateRoot))}`);
+  const { tx } = await client("operator");
+  check(await tx.submitBatch(i, { fee: "auto" }), `operator: host batch ${i.batchIndex} submitted to ${HOST}`);
+  await replayHost();
 }

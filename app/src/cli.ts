@@ -6,7 +6,7 @@ import { ROLES, initAccounts, kem, load, rest, type Role } from "./keys.ts";
 import { netStats } from "./net.ts";
 import { deposit, genesis, matchOnce, operatorState, printBook, sendIntent } from "./operator.ts";
 import { c, check, client, qor, readJson } from "./post.ts";
-import { claim, replayHost } from "./host.ts";
+import { claim, hostBond, hostSubmit, hostUnbond, replayHost } from "./host.ts";
 import { buildReceipt, printVerification, verifyReceipt, type HushbookReceipt } from "./receipt.ts";
 import { watchOnce, watchState } from "./watchtower.ts";
 
@@ -130,6 +130,18 @@ const cmds: Record<string, (...a: string[]) => Promise<void>> = {
     await replayHost();
   },
 
+  async "host-bond"(amount) {
+    await hostBond(toUqor(amount ?? "1000"));
+  },
+
+  async "host-submit"() {
+    await hostSubmit();
+  },
+
+  async "host-unbond"() {
+    await hostUnbond();
+  },
+
   async claim(who) {
     await claim(role(who));
   },
@@ -168,6 +180,9 @@ const HELP = `hushbook: a post-quantum private order book sidechain on QoreChain
   watch [--once]                the watchtower replays and checks every batch
   book                          the order book as the operator sees it
   host                          re-execute the host rollup's batches and check their roots
+  host-bond [qor]               the operator posts a submitter bond on the host (default 1000 QOR)
+  host-submit                   the operator settles the host's next batch itself (based sequencing)
+  host-unbond                   withdraw the operator's submitter bond
   claim <who>                   execute <who>'s finalized withdrawals on QoreChain
   receipt [n]                   build and verify a settlement receipt for batch n
   verify <file>                 verify a receipt file against the chain
