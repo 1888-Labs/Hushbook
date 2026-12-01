@@ -6,7 +6,7 @@ import { CHAIN_ID, HOST } from "./config.ts";
 import { runEngine, type State } from "./engine.ts";
 import { headSequence, readEntries, toEvents } from "./inbox.ts";
 import { load, venue, type Role } from "./keys.ts";
-import { c, client, market, post, qor, readJson, recipients, short, writeJson } from "./post.ts";
+import { c, client, market, post, send, qor, readJson, recipients, short, writeJson } from "./post.ts";
 import { encodeBody, encodeSealed, encodeSigned, postHash, seal, type Genesis, type Header, type Intent } from "./wire.ts";
 
 export interface OperatorState {
@@ -54,9 +54,7 @@ export async function sendIntent(role: Role, intent: Intent) {
 
 export async function deposit(role: Role, uqor: number) {
   const { genesis: g } = market();
-  const { tx } = await client(role);
-  const { check } = await import("./post.ts");
-  check(await tx.depositToRollup({ rollupId: HOST, account: g.venue, amount: uqor }, { fee: "auto" }), `${role}: deposit ${qor(uqor)} into Hushbook`);
+  await send(role, `${role}: deposit ${qor(uqor)} into Hushbook`, (tx) => tx.depositToRollup({ rollupId: HOST, account: g.venue, amount: uqor }, { fee: "auto" }));
 }
 
 /** One matching round. Returns false when there was nothing new for the market. */

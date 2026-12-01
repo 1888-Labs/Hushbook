@@ -2,8 +2,9 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { decodeRdkTxError, type RdkTxClient } from "@qorechain/rdk";
-import { DIR, EXPLORER_TX, HOST } from "./config.ts";
+import { DIR, EXPLORER_TX, HOST, REST_NODES, RPC_NODES } from "./config.ts";
 import { connect, rest, type Role } from "./keys.ts";
+import { failoverFetch } from "./net.ts";
 import type { Genesis } from "./wire.ts";
 
 type DeliverTxResponse = Awaited<ReturnType<RdkTxClient["postRollupData"]>>;
@@ -37,16 +38,116 @@ export function postedSeq(res: DeliverTxResponse): number {
   throw new Error(`no rdk_data_posted event in ${res.transactionHash}`);
 }
 
-const clients = new Map<Role, Awaited<ReturnType<typeof connect>>>();
+type Client = Awaited<ReturnType<typeof connect>>;
+const clients = new Map<Role, Client>();
+const nodeOf = new Map<Role, number>();
 export async function client(role: Role) {
-  if (!clients.has(role)) clients.set(role, await connect(role));
+  if (!clients.has(role)) clients.set(role, await connect(role, nodeOf.get(role) ?? 0));
   return clients.get(role)!;
+}
+
+// ---- Broadcasting without duplicates ---------------------------------------
+//
+// A transaction can fail on the way out ("fetch failed", a timeout) and still
+// land. Retrying blindly could post an order or a withdrawal twice. Cosmos
+// account sequences make a safe retry possible: note the sequence before
+// sending; on a network error, wait a few blocks and look up the transaction
+// with exactly that sequence (tx.acc_seq). If it landed, that is the result.
+// If not, the sequence is still free, so a retry through the other RPC node
+// can only take that same slot: the two can never both land.
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const LAND_WAIT_MS = Number(process.env.HUSHBOOK_LAND_WAIT_MS ?? 25_000);
+const SEND_ATTEMPTS = Number(process.env.HUSHBOOK_SEND_ATTEMPTS ?? 4);
+
+/** Errors where the transaction may or may not have reached the chain. */
+export const isNetworkError = (e: unknown) =>
+  /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network|timed? ?out|was submitted but was not yet found|50[234]/i.test((e as Error)?.message ?? String(e));
+
+export async function accountSequence(address: string): Promise<number> {
+  const res = await failoverFetch(`${REST_NODES[0]}/cosmos/auth/v1beta1/accounts/${address}`);
+  if (res.status === 404) return 0;
+  const j = (await res.json()) as { account?: { sequence?: string; base_account?: { sequence?: string } } };
+  return Number(j.account?.sequence ?? j.account?.base_account?.sequence ?? 0);
+}
+
+/** The committed transaction `address` signed with `sequence`, as a broadcast result, if any. */
+export async function landedWithSequence(address: string, sequence: number): Promise<DeliverTxResponse | undefined> {
+  const [t] = (await rest.searchTxs(`tx.acc_seq='${address}/${sequence}'`, { maxPages: 1 })) as Record<string, any>[];
+  if (!t) return undefined;
+  return {
+    code: Number(t.code ?? 0), height: Number(t.height), txIndex: 0, transactionHash: String(t.txhash),
+    events: t.events ?? [], rawLog: t.raw_log ?? "", msgResponses: [], gasUsed: BigInt(t.gas_used ?? 0), gasWanted: BigInt(t.gas_wanted ?? 0),
+  } as unknown as DeliverTxResponse;
+}
+
+/** What `sendSafely` needs from the outside world (injected, so it can be tested offline). */
+export interface SendDeps<R> {
+  /** The account's next unused sequence on chain. */
+  sequence(): Promise<number>;
+  /** The committed transaction that used `seq`, if it is indexed. */
+  landed(seq: number): Promise<R | undefined>;
+  /** Sign and broadcast through the current node. */
+  broadcast(): Promise<R>;
+  /** Switch to the next node; returns its name. */
+  failover(): string;
+  log(s: string): void;
+  sleep(ms: number): Promise<void>;
+}
+
+/**
+ * Broadcast at most once per account sequence. A network error is never retried
+ * until the chain shows that the sequence noted before sending is still unused;
+ * if it was used, that transaction is the result.
+ */
+export async function sendSafely<R>(d: SendDeps<R>, opts: { attempts?: number; waitMs?: number; pollMs?: number } = {}): Promise<{ res: R; late: boolean }> {
+  const attempts = opts.attempts ?? SEND_ATTEMPTS;
+  const waitMs = opts.waitMs ?? LAND_WAIT_MS;
+  const pollMs = opts.pollMs ?? 5000;
+  for (let attempt = 1; ; attempt++) {
+    const seq = await d.sequence();
+    try {
+      return { res: await d.broadcast(), late: false };
+    } catch (e) {
+      if (!isNetworkError(e) || attempt >= attempts) throw e;
+      d.log(`${(e as Error).message.split("\n")[0]}; looking for sequence ${seq} on chain`);
+      let used = false;
+      for (let waited = 0; waited < waitMs; waited += pollMs) {
+        await d.sleep(pollMs);
+        const r = await d.landed(seq).catch(() => undefined);
+        if (r) return { res: r, late: true };
+        if (!used) used = (await d.sequence().catch(() => seq)) > seq;
+      }
+      const r = await d.landed(seq).catch(() => undefined);
+      if (r) return { res: r, late: true };
+      if (used || (await d.sequence()) > seq) throw new Error(`sequence ${seq} was used but its transaction is not indexed yet: check the explorer before retrying`);
+      d.log(`not on chain; resending through ${d.failover()}`);
+    }
+  }
+}
+
+/** Sign and broadcast as `role` with `sendSafely`, then `check` the result. */
+export async function send(role: Role, what: string, fn: (tx: Client["tx"]) => Promise<DeliverTxResponse>): Promise<DeliverTxResponse> {
+  const address = (await client(role)).acct.address;
+  const { res, late } = await sendSafely<DeliverTxResponse>({
+    sequence: () => accountSequence(address),
+    landed: (seq) => landedWithSequence(address, seq),
+    broadcast: async () => fn((await client(role)).tx),
+    failover: () => {
+      const next = ((nodeOf.get(role) ?? 0) + 1) % RPC_NODES.length;
+      nodeOf.set(role, next);
+      clients.delete(role);
+      return RPC_NODES[next]!;
+    },
+    log: (s) => console.log(c.y(`  ${what}: ${s}`)),
+    sleep,
+  });
+  return check(res, late ? `${what} ${c.d("(landed despite the error)")}` : what);
 }
 
 /** Post bytes to the host inbox as `role`; returns the inbox sequence. */
 export async function post(role: Role, data: Uint8Array, what: string): Promise<{ seq: number; hash: string }> {
-  const { tx } = await client(role);
-  const res = check(await tx.postRollupData({ rollupId: HOST, data }, { fee: "auto" }), `${what} ${c.d(`(${data.length} B)`)}`);
+  const res = await send(role, `${what} ${c.d(`(${data.length} B)`)}`, (tx) => tx.postRollupData({ rollupId: HOST, data }, { fee: "auto" }));
   return { seq: postedSeq(res), hash: res.transactionHash };
 }
 

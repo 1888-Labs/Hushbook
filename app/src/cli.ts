@@ -5,7 +5,7 @@ import { DIR, HOST } from "./config.ts";
 import { ROLES, initAccounts, kem, load, rest, type Role } from "./keys.ts";
 import { netStats } from "./net.ts";
 import { deposit, genesis, matchOnce, operatorState, printBook, sendIntent } from "./operator.ts";
-import { c, check, client, qor, readJson } from "./post.ts";
+import { c, qor, readJson, send } from "./post.ts";
 import { claim, hostBond, hostSubmit, hostUnbond, replayHost } from "./host.ts";
 import { buildReceipt, printVerification, verifyReceipt, type HushbookReceipt } from "./receipt.ts";
 import { watchOnce, watchState } from "./watchtower.ts";
@@ -64,8 +64,7 @@ const cmds: Record<string, (...a: string[]) => Promise<void>> = {
         console.log(`  ${r}: ML-KEM key already registered`);
         continue;
       }
-      const { tx } = await client(r);
-      check(await tx.registerKemKey({ publicKey: kem(a).publicKey }, { fee: "auto" }), `${r}: ML-KEM-1024 key registered`);
+      await send(r, `${r}: ML-KEM-1024 key registered`, (tx) => tx.registerKemKey({ publicKey: kem(a).publicKey }, { fee: "auto" }));
     }
   },
 

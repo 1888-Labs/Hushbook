@@ -8,7 +8,7 @@ import {
 } from "@qorechain/rdk";
 import { CHAIN_ID, HOST } from "./config.ts";
 import { load, rest, type Role } from "./keys.ts";
-import { c, check, client, qor, readJson, short, writeJson } from "./post.ts";
+import { c, qor, readJson, send, short, writeJson } from "./post.ts";
 
 interface HostReplay {
   host: string;
@@ -29,6 +29,12 @@ const isRejected = (s: string) => s.toUpperCase().includes("REJECT");
 export const isFinal = (s: string) => s.toUpperCase().includes("FINAL");
 const hex = (x: string | Uint8Array) => (typeof x === "string" ? x.replace(/^0x/, "").toLowerCase() : bytesToHex(x));
 
+/** A host batch's entries, out of the entries after inbox sequence `base` fetched in one go. */
+export function entriesFor<T>(all: T[], base: number, b: { inboxStart: number; inboxEnd: number }): T[] {
+  if (b.inboxStart < base || b.inboxEnd - base > all.length) throw new Error(`host batch range ${b.inboxStart}..${b.inboxEnd} is outside the fetched ${base}..${base + all.length}`);
+  return all.slice(b.inboxStart - base, b.inboxEnd - base);
+}
+
 export async function replayHost(log: (s: string) => void = console.log): Promise<HostReplay> {
   const hs = readJson<HostReplay>(FILE, fresh());
   const batches = (await rest.listBatches(HOST, { startIndex: hs.batch + 1 })).filter((b) => !isRejected(b.status)).sort((a, b) => Number(a.batchIndex) - Number(b.batchIndex));
@@ -45,7 +51,7 @@ export async function replayHost(log: (s: string) => void = console.log): Promis
       log(c.r(`  host batch ${b.batchIndex}: starts at ${b.inboxStart}, but the replay is at ${hs.consumed}`));
       break;
     }
-    const entries = all.slice(b.inboxStart - base, b.inboxEnd - base);
+    const entries = entriesFor(all, base, b);
     const ledger = new QledgerLedger();
     for (const a of hs.accounts) ledger.set(hexToBytes(a.id), BigInt(a.balance), BigInt(a.nonce));
     const r = executeQledger({ chainId: CHAIN_ID, rollupId: HOST }, ledger, entries);
@@ -90,12 +96,9 @@ export async function claim(role: Role) {
       const list = ws.map((x) => ({ index: BigInt(x.index), recipient: x.recipient, amount: BigInt(x.amount) }));
       const proof = qledgerWithdrawalProof(CHAIN_ID, HOST, list, i);
       const before = BigInt(await rest.getBalance(me));
-      const { tx } = await client(role);
       try {
-        check(
-          await tx.executeWithdrawal({ rollupId: HOST, batchIndex: Number(batch), withdrawalIndex: BigInt(w.index), recipient: me, denom: "uqor", amount: BigInt(w.amount), proof }, { fee: "auto" }),
-          `withdrawal #${w.index}: ${qor(w.amount)} paid on QoreChain (Merkle proof of ${proof.length} hashes against host batch ${batch})`,
-        );
+        await send(role, `withdrawal #${w.index}: ${qor(w.amount)} paid on QoreChain (Merkle proof of ${proof.length} hashes against host batch ${batch})`, (tx) =>
+          tx.executeWithdrawal({ rollupId: HOST, batchIndex: Number(batch), withdrawalIndex: BigInt(w.index), recipient: me, denom: "uqor", amount: BigInt(w.amount), proof }, { fee: "auto" }));
         const after = BigInt(await rest.getBalance(me));
         console.log(`  ${role} on QoreChain: ${qor(before)} -> ${qor(after)} ${c.d("(fee paid by the same account)")}`);
       } catch (e) {
@@ -115,16 +118,14 @@ export async function claim(role: Role) {
 /** Post (or add to) the operator's submitter bond on the host rollup. */
 export async function hostBond(uqor: number) {
   const me = load("operator").address;
-  const { tx } = await client("operator");
-  check(await tx.bondRollupSubmitter({ rollupId: HOST, amount: String(uqor) }, { fee: "auto" }), `operator: submitter bond ${qor(uqor)} on ${HOST}`);
+  await send("operator", `operator: submitter bond ${qor(uqor)} on ${HOST}`, (tx) => tx.bondRollupSubmitter({ rollupId: HOST, amount: String(uqor) }, { fee: "auto" }));
   const b = await rest.getSubmitterBond(HOST, me);
   console.log(`  bond on ${HOST}: ${qor(b.amount)}, ${b.pending} batches pending`);
 }
 
 /** Withdraw the operator's whole submitter bond (a challenge window after its last batch). */
 export async function hostUnbond() {
-  const { tx } = await client("operator");
-  check(await tx.unbondRollupSubmitter({ rollupId: HOST }, { fee: "auto" }), `operator: submitter bond withdrawn from ${HOST}`);
+  await send("operator", `operator: submitter bond withdrawn from ${HOST}`, (tx) => tx.unbondRollupSubmitter({ rollupId: HOST }, { fee: "auto" }));
 }
 
 /** Settle the host's next batch: replay, plan from the verified ledger, submit, replay again. */
@@ -139,7 +140,6 @@ export async function hostSubmit() {
   const plan = await planQledgerBatch(rest, { chainId: CHAIN_ID, rollupId: HOST, submitter: me, ledger });
   const i = plan.input;
   console.log(`  host batch ${i.batchIndex}: inbox ${hs.consumed + 1}..${i.inboxEnd}, ${plan.entries.length} entries, ${plan.result.withdrawals.length} withdrawals, state root ${short(bytesToHex(i.stateRoot))}`);
-  const { tx } = await client("operator");
-  check(await tx.submitBatch(i, { fee: "auto" }), `operator: host batch ${i.batchIndex} submitted to ${HOST}`);
+  await send("operator", `operator: host batch ${i.batchIndex} submitted to ${HOST}`, (tx) => tx.submitBatch(i, { fee: "auto" }));
   await replayHost();
 }

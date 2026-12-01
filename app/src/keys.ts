@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Bip39, Random } from "@cosmjs/crypto";
-import { bytesToHex, createRdkClient, kemKeypairFromSeed, pqcKeypairFromEnv, qledgerKeypairFromSeed, signerFromEnv } from "@qorechain/rdk";
+import { RdkTxClient, bytesToHex, createRdkClient, kemKeypairFromSeed, pqcKeypairFromEnv, qledgerKeypairFromSeed, signerFromEnv } from "@qorechain/rdk";
 import { DIR, GAS_PRICE, REST_NODES, RPC_NODES } from "./config.ts";
 import { failoverFetch } from "./net.ts";
 
@@ -67,12 +67,16 @@ export async function pqc(acct: AccountFile) {
   return r;
 }
 
-/** A transaction client that signs every transaction with secp256k1 and ML-DSA-87. */
-export async function connect(role: Role) {
+/**
+ * A transaction client that signs every transaction with secp256k1 and
+ * ML-DSA-87, broadcasting through RPC node `node` (an index into RPC_NODES).
+ */
+export async function connect(role: Role, node = 0) {
   const acct = load(role);
   const signer = await signerFromEnv({ QORE_MNEMONIC: acct.mnemonic });
   if (!signer) throw new Error(`could not create signer for ${role}`);
   const p = await pqc(acct);
-  const tx = await rdk.connectTx(signer, { gasPrice: GAS_PRICE, pqcKeypair: p.keypair, includePqcPublicKey: p.includePqcPublicKey });
-  return { tx, acct, pqc: p };
+  const rpc = RPC_NODES[node % RPC_NODES.length]!;
+  const tx = await RdkTxClient.connect(rpc, signer, { gasPrice: GAS_PRICE, pqcKeypair: p.keypair, includePqcPublicKey: p.includePqcPublicKey, rest: REST_NODES[0] });
+  return { tx, acct, pqc: p, rpc };
 }
