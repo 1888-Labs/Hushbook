@@ -10,7 +10,7 @@
     "resolveJsonModule": true,
     "allowImportingTsExtensions": true,
     "noEmit": true,
-    "types": ["vite/client"],
+    "types": ["vite/client", "node"],
     "paths": {
       "@qorechain/rdk": ["./node_modules/@qorechain/rdk"],
       "@noble/post-quantum/*": ["./node_modules/@noble/post-quantum/*"],
