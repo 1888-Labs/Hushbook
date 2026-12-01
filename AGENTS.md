@@ -40,8 +40,10 @@ Run the typecheck and both test suites before every commit.
 4. **Trust the chain, not the payload.** Authors come from the chain-authenticated poster, and signing keys from
    the chain's PQC registry (`getPqcAccount`). Inbox entries go through `fetchQledgerEntries`, which checks the
    inbox accumulator. Never take a key or an author from inside a post.
-5. **Testnet only.** Chain id `qorechain-diana`. Never point the app at mainnet.
-6. **Commits:** one-line Conventional Commits (`feat(engine): …`, `fix(app): …`, `docs: …`), no body.
+5. **Every transaction goes through `send` (`post.ts`).** It looks a failed broadcast up by account sequence
+   before resending, so a flaky node can't double an order or a withdrawal. Never retry a `tx.*` call by hand.
+6. **Testnet only.** Chain id `qorechain-diana`. Never point the app at mainnet.
+7. **Commits:** one-line Conventional Commits (`feat(engine): …`, `fix(app): …`, `docs: …`), no body.
 
 ## Where things are on chain
 
