@@ -166,6 +166,8 @@ cd app && npm install
 npx tsx src/cli.ts keys        # creates 4 testnet accounts in ~/.config/hushbook (never printed)
 ```
 
+Settings are optional: copy `app/.env.example` to `app/.env` to change the host rollup, the nodes or the retry limits.
+
 Fund the printed addresses with test QOR (faucet: https://dashboard.qorechain.io/faucet), then:
 
 ```sh

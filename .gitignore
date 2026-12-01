@@ -8,6 +8,7 @@ web/dist/
 *.mnemonic
 .env
 .env.*
+!.env.example
 
 # private notes (funding, setup): never pushed
 *.local.md
