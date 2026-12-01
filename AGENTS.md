@@ -15,6 +15,8 @@ protects.
   (`receipt.ts`), CLI (`cli.ts`).
 - `web/`: Vite + TypeScript live viewer, deployed to GitHub Pages. It imports `app/src/wire.ts` directly (the
   Vite config swaps its `./config.ts` for `web/src/config.ts`), so keep `wire.ts` free of Node-only imports.
+  It draws from `web/public/inbox-snapshot.json` first and checks it against the chain's inbox accumulator;
+  refresh it with `cd app && npx tsx ../web/scripts/snapshot.ts` after new Hushbook activity.
 
 ## Commands
 

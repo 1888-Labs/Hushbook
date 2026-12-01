@@ -1,6 +1,6 @@
 // Everything the viewer shows is read live from QoreChain testnet and checked
 // in the browser. Nothing here holds a key: sealed orders stay sealed.
-import { bytesToHex, createRdkClient, decodeQledgerDeposit, fetchQledgerEntries, hexToBytes, verifySettlementReceipt } from "@qorechain/rdk";
+import { bytesToHex, createRdkClient, decodeQledgerDeposit, fetchQledgerEntries, hexToBytes, inboxAccumulate, postedDataHash, verifySettlementReceipt } from "@qorechain/rdk";
 import { sha256 } from "@noble/hashes/sha256";
 import { decode, verifySigned, type Alert, type Decoded, type Genesis, type Header } from "../../app/src/wire.ts";
 import { CHAIN_ID, GENESIS_SEQ, HOST, MARKET, REST_NODES, RPC_NODES } from "./config.ts";
@@ -28,6 +28,8 @@ const failover: typeof fetch = async (input, init) => {
 export const rdk = createRdkClient({ network: "testnet", endpoints: { rest: REST_NODES[0], rpc: RPC_NODES[0] }, fetch: failover });
 export const rest = rdk.rest;
 
+const hex = (x: string | Uint8Array) => (typeof x === "string" ? x.replace(/^0x/, "").toLowerCase() : bytesToHex(x));
+
 export interface Entry {
   seq: number;
   height: number;
@@ -53,14 +55,16 @@ export interface BatchView {
   header: Header;
   seq: number;
   height: number;
-  sigOk: boolean;
-  alert?: { a: Alert; seq: number; height: number; sigOk: boolean; by: string };
+  sigOk?: boolean;
+  alert?: { a: Alert; seq: number; height: number; sigOk?: boolean; by: string };
   host?: HostBatch;
 }
 
 export interface Snapshot {
+  /** false: drawn from the shipped snapshot, nothing checked against the chain yet. */
+  verified: boolean;
   genesis: Genesis;
-  genesisOk: boolean;
+  genesisOk?: boolean;
   head: number;
   height: number;
   items: Item[];
@@ -85,36 +89,109 @@ const toHost = (b: Record<string, unknown>): HostBatch => ({
   finalizedAt: b.finalizedAt === undefined ? undefined : Number(b.finalizedAt),
 });
 
-let entriesCache: Entry[] = [];
+// Inbox entries the viewer knows: Hushbook posts and venue deposits only
+// (everything else in the host inbox is someone else's). `knownTo` is the last
+// inbox sequence they have been checked through.
+let known: Entry[] = [];
+let knownTo = 0;
+let knownAcc = "";
 
-/** Inbox entries GENESIS_SEQ..head, checked by the RDK against the chain's inbox accumulator. */
-async function entries(head: number): Promise<Entry[]> {
-  const have = entriesCache.length ? entriesCache[entriesCache.length - 1]!.seq : GENESIS_SEQ - 1;
-  if (head > have) {
-    const accFrom = (await rest.getPostedData(HOST, have)).inboxAcc;
-    const got = await fetchQledgerEntries(rest, { chainId: CHAIN_ID, rollupId: HOST, from: have, to: head, accFrom });
-    got.forEach((e, i) => entriesCache.push({ seq: have + 1 + i, height: Number(e.height), poster: e.poster, payload: e.payload }));
-  }
-  return entriesCache;
+const keep = (poster: string, payload: Uint8Array) => poster.startsWith("deposit:") || !!decode(payload);
+
+interface SnapshotFile {
+  chainId: string;
+  host: string;
+  from: number;
+  to: number;
+  entries: ({ h: number; p: string; d: string } | { h: number; p: string; dh: string })[];
 }
 
+/**
+ * The shipped snapshot (web/public/inbox-snapshot.json), checked against the
+ * chain: recompute the inbox accumulator over every entry and compare it with
+ * the one QoreChain stores. Two small reads instead of a search over every
+ * transaction the host ever had. A stale or edited snapshot fails here.
+ */
+let snapFile: Promise<SnapshotFile> | undefined;
+const snapshotFile = () =>
+  (snapFile ??= fetch(`${import.meta.env.BASE_URL}inbox-snapshot.json`).then((r) => r.json() as Promise<SnapshotFile>));
+
+function snapshotEntries(snap: SnapshotFile): Entry[] {
+  const out: Entry[] = [];
+  snap.entries.forEach((x, i) => {
+    if ("d" in x) {
+      const payload = hexToBytes(x.d);
+      if (keep(x.p, payload)) out.push({ seq: snap.from + 1 + i, height: x.h, poster: x.p, payload });
+    }
+  });
+  return out;
+}
+
+async function fromSnapshot(progress: (s: string) => void) {
+  const snap = await snapshotFile();
+  if (snap.chainId !== CHAIN_ID || snap.host !== HOST || snap.from !== GENESIS_SEQ - 1) throw new Error("the inbox snapshot is for another market");
+  progress(`checking inbox ${snap.from + 1}..${snap.to} against the chain's inbox accumulator`);
+  const [accFrom, want] = await Promise.all([rest.getPostedData(HOST, snap.from), rest.getPostedData(HOST, snap.to)]);
+  let acc: string | Uint8Array = accFrom.inboxAcc;
+  snap.entries.forEach((x, i) => {
+    acc = inboxAccumulate({ chainId: CHAIN_ID, rollupId: HOST, prevAcc: acc, sequence: BigInt(snap.from + 1 + i), height: BigInt(x.h), poster: x.p,
+      dataHash: "d" in x ? postedDataHash(hexToBytes(x.d)) : hexToBytes(x.dh) });
+  });
+  if (hex(acc) !== hex(want.inboxAcc)) throw new Error(`the inbox snapshot does not match the chain's accumulator at ${snap.to}`);
+  known = snapshotEntries(snap);
+  knownTo = snap.to;
+  knownAcc = hex(want.inboxAcc);
+}
+
+/**
+ * Entries posted after the snapshot, read live and checked by the RDK against
+ * the accumulator. Slow on a busy node (it searches the host's transactions),
+ * so the page runs it in the background. Returns how many new entries matter.
+ */
+export async function sync(): Promise<{ head: number; added: number }> {
+  const head = Number((await rest.getInbox(HOST)).headSequence);
+  if (head <= knownTo) return { head, added: 0 };
+  const got = await fetchQledgerEntries(rest, { chainId: CHAIN_ID, rollupId: HOST, from: knownTo, to: head, accFrom: knownAcc });
+  let added = 0;
+  got.forEach((e, i) => {
+    if (!keep(e.poster, e.payload)) return;
+    known.push({ seq: knownTo + 1 + i, height: Number(e.height), poster: e.poster, payload: e.payload });
+    added++;
+  });
+  knownTo = head;
+  knownAcc = (await rest.getPostedData(HOST, head)).inboxAcc;
+  return { head, added };
+}
+
+/** First paint: the snapshot as shipped, before anything is checked (no network but one static file). */
+export async function preview(): Promise<Snapshot> {
+  const snap = await snapshotFile();
+  return build(snapshotEntries(snap), snap.to, undefined);
+}
+
+/** The page as verified against the chain. */
 export async function load(progress: (s: string) => void): Promise<Snapshot> {
-  progress("reading the host rollup's inbox");
-  const [inbox, latest, tip] = await Promise.all([
-    rest.getInbox(HOST),
+  if (!known.length) await fromSnapshot(progress);
+  progress("reading the host rollup and the chain's PQC key registry");
+  const g = decode(known[0]!.payload);
+  const [latest, tip, listed] = await Promise.all([
     rest.getLatestBatch(HOST).catch(() => undefined),
     rest.getLatestHeight().catch(() => 0),
+    rest.listBatches(HOST, { startIndex: 0 }),
+    g && g.kind === "genesis" ? pqcKey(g.json.operator) : undefined,
   ]);
-  const head = Number(inbox.headSequence);
-  progress(`fetching inbox entries ${GENESIS_SEQ}..${head} and checking the accumulator`);
-  const all = await entries(head);
+  return build(known, knownTo, { latest, tip, listed });
+}
 
-  const g0 = decode(all[0]!.payload);
+type ChainFacts = { latest: unknown; tip: number; listed: unknown[] };
+
+async function build(all: Entry[], head: number, chain: ChainFacts | undefined): Promise<Snapshot> {
+  const verified = !!chain;
+  const g0 = all[0] && decode(all[0].payload);
   if (!g0 || g0.kind !== "genesis" || g0.json.market !== MARKET) throw new Error(`inbox entry ${GENESIS_SEQ} is not the ${MARKET} genesis`);
   const genesis = g0.json;
-  progress("verifying ML-DSA-87 signatures against the chain's PQC registry");
-  const opKey = await pqcKey(genesis.operator);
-  const genesisOk = verifySigned(g0, opKey) && all[0]!.poster === genesis.operator;
+  const opKey = verified ? await pqcKey(genesis.operator) : undefined;
+  const genesisOk = opKey ? verifySigned(g0, opKey) && all[0]!.poster === genesis.operator : undefined;
 
   const items: Item[] = [];
   for (const e of all) {
@@ -128,29 +205,29 @@ export async function load(progress: (s: string) => void): Promise<Snapshot> {
     const m = post.kind === "sealed" || post.kind === "body" ? post.market : post.json.market;
     if (m !== genesis.market) continue;
     let sigOk: boolean | undefined;
-    if (post.kind === "header" || post.kind === "genesis") sigOk = e.poster === genesis.operator && verifySigned(post, opKey);
-    if (post.kind === "alert") sigOk = genesis.members.includes(e.poster) && verifySigned(post, await pqcKey(e.poster));
+    if (verified && (post.kind === "header" || post.kind === "genesis")) sigOk = e.poster === genesis.operator && verifySigned(post, opKey!);
+    if (verified && post.kind === "alert") sigOk = genesis.members.includes(e.poster) && verifySigned(post, await pqcKey(e.poster));
     items.push({ type: "post", e, post, sigOk });
   }
 
-  progress("matching batches to host rollup settlement");
-  const hostBatches = (await rest.listBatches(HOST, { startIndex: 0 })).map((b) => toHost(b as unknown as Record<string, unknown>));
+  const hostBatches = (chain?.listed ?? []).map((b) => toHost(b as Record<string, unknown>));
   const batches: BatchView[] = [];
   for (const it of items) {
     if (it.type !== "post" || it.post.kind !== "header") continue;
-    const h = it.post.json;
     const host = hostBatches.find((b) => b.inboxStart < it.e.seq && it.e.seq <= b.inboxEnd && !/REJECT/i.test(b.status));
-    batches.push({ header: h, seq: it.e.seq, height: it.e.height, sigOk: !!it.sigOk, host });
+    batches.push({ header: it.post.json, seq: it.e.seq, height: it.e.height, sigOk: it.sigOk, host });
   }
   for (const it of items) {
-    if (it.type !== "post" || it.post.kind !== "alert" || !it.sigOk) continue;
+    // Before verification an alert is shown as pending; after it, only a valid one counts.
+    if (it.type !== "post" || it.post.kind !== "alert" || it.sigOk === false) continue;
     const a = it.post.json;
     const b = batches.find((x) => x.header.n === a.n && x.seq === a.headerSeq);
-    if (b && !b.alert) b.alert = { a, seq: it.e.seq, height: it.e.height, sigOk: true, by: it.e.poster };
+    if (b && !b.alert) b.alert = { a, seq: it.e.seq, height: it.e.height, sigOk: it.sigOk, by: it.e.poster };
   }
 
-  const height = Number(tip || all[all.length - 1]?.height || 0);
-  return { genesis, genesisOk, head, height, items, batches, hostBatches, hostLatest: latest ? toHost(latest as unknown as Record<string, unknown>) : undefined };
+  const height = Number(chain?.tip || all[all.length - 1]?.height || 0);
+  const latest = chain?.latest ? toHost(chain.latest as Record<string, unknown>) : undefined;
+  return { verified, genesis, genesisOk, head, height, items, batches, hostBatches, hostLatest: latest };
 }
 
 // ---------------------------------------------------------------------------
@@ -172,7 +249,6 @@ export interface Receipt {
   hostReceipt: Parameters<typeof verifySettlementReceipt>[0];
 }
 
-const hex = (x: string | Uint8Array) => (typeof x === "string" ? x.replace(/^0x/, "").toLowerCase() : bytesToHex(x));
 
 export async function verifyReceipt(r: Receipt, snap: Snapshot) {
   const checks: [string, boolean, string][] = [];
