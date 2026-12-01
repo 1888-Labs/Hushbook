@@ -1,8 +1,12 @@
-<p align="center"><img src="docs/brand/logo.svg" width="112" alt="Hushbook logo"></p>
+<div align="center">
+  <img src="docs/brand/logo.svg" width="160" alt="Hushbook logo">
 
-# Hushbook
+  <h1>Hushbook</h1>
 
-**A post-quantum private order book sidechain on QoreChain, with a watchtower that replays every batch.**
+  <p><strong>A post-quantum private order book sidechain on QoreChain, with a watchtower that replays every batch.</strong></p>
+
+  <p>ML-KEM-1024 sealed orders · ML-DSA-87 signed batches · replay fraud alerts · RDK host settlement</p>
+</div>
 
 Built for the [QoreChain Developer Fest](https://build.qorechain.io) (Build Before Q-Day), category **Protocol Builders**.
 Network: QoreChain testnet `qorechain-diana` only. Test QOR has no value.
