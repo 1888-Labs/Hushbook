@@ -30,7 +30,14 @@ export interface HushbookReceipt {
   header: Header;
   headerSeq: number;
   headerPost: string;
+  /** The anchored host batch the receipt proves (at or after `consumedBy`). */
   hostBatch: number;
+  /**
+   * The host batch whose inbox range holds the header; absent means `hostBatch`.
+   * Based batches consume the inbox in order, so a later anchored batch commits
+   * to it too (needed when a non-creator submitted it: only the creator anchors).
+   */
+  consumedBy?: number;
   hostReceipt: Awaited<ReturnType<typeof buildSettlementReceipt>>;
 }
 
@@ -44,10 +51,22 @@ export async function buildReceipt(n: number): Promise<string> {
   const batches = await rest.listBatches(HOST, { startIndex: 0 });
   const hb = batches.find((b) => b.inboxStart < h.seq && h.seq <= b.inboxEnd && !b.status.toUpperCase().includes("REJECT"));
   if (!hb) throw new Error(`no host batch has consumed inbox entry ${h.seq} yet: wait for the host's next batch`);
-  const hostReceipt = await buildSettlementReceipt(rdk, HOST, Number(hb.batchIndex));
+  // The first anchored host batch at or after the one that consumed the header.
+  let hostReceipt: Awaited<ReturnType<typeof buildSettlementReceipt>> | undefined;
+  let anchored = Number(hb.batchIndex);
+  const later = batches.filter((b) => Number(b.batchIndex) >= anchored && !b.status.toUpperCase().includes("REJECT")).sort((a, b) => Number(a.batchIndex) - Number(b.batchIndex));
+  for (const b of later) {
+    hostReceipt = await buildSettlementReceipt(rdk, HOST, Number(b.batchIndex)).catch(() => undefined);
+    if (hostReceipt) {
+      anchored = Number(b.batchIndex);
+      break;
+    }
+  }
+  if (!hostReceipt) throw new Error(`host batch ${hb.batchIndex} consumed inbox entry ${h.seq}, but no anchored host batch covers it yet (only the host's creator anchors): wait for its next batch`);
   const r: HushbookReceipt = {
     kind: "hushbook-settlement-receipt/v1", chainId: CHAIN_ID, host: HOST, market: g.market, operator: g.operator, members: g.members,
-    n, header: d.json, headerSeq: h.seq, headerPost: bytesToHex(entry!.payload), hostBatch: Number(hb.batchIndex), hostReceipt,
+    n, header: d.json, headerSeq: h.seq, headerPost: bytesToHex(entry!.payload), hostBatch: anchored,
+    ...(anchored !== Number(hb.batchIndex) ? { consumedBy: Number(hb.batchIndex) } : {}), hostReceipt,
   };
   const name = `receipt-${g.market}-${n}.json`;
   writeJson(name, r);
@@ -59,7 +78,9 @@ export async function verifyReceipt(r: HushbookReceipt) {
   const v = await verifySettlementReceipt(r.hostReceipt, { client: rdk });
   checks.hostSettlement = v.valid && r.hostReceipt.rollupId === r.host && Number(r.hostReceipt.batchIndex) === r.hostBatch;
   const hb = await rest.getBatch(r.host, r.hostBatch);
-  checks.inboxInclusion = hb.inboxStart < r.headerSeq && r.headerSeq <= hb.inboxEnd && hex(hb.stateRoot) === hex(r.hostReceipt.stateRoot);
+  const by = r.consumedBy ?? r.hostBatch;
+  const cb = by === r.hostBatch ? hb : await rest.getBatch(r.host, by);
+  checks.inboxInclusion = by <= r.hostBatch && !cb.status.toUpperCase().includes("REJECT") && cb.inboxStart < r.headerSeq && r.headerSeq <= cb.inboxEnd && hex(hb.stateRoot) === hex(r.hostReceipt.stateRoot);
   const posted = await rest.getPostedData(r.host, r.headerSeq).catch(() => undefined);
   const bytes = hexToBytes(r.headerPost);
   checks.postedByOperator = !!posted && posted.poster === r.operator && hex(posted.dataHash) === bytesToHex(sha256(bytes));
@@ -75,7 +96,7 @@ export async function verifyReceipt(r: HushbookReceipt) {
 const hex = (x: string | Uint8Array) => (typeof x === "string" ? x.replace(/^0x/, "").toLowerCase() : bytesToHex(x));
 
 export function printVerification(r: HushbookReceipt, res: Awaited<ReturnType<typeof verifyReceipt>>) {
-  console.log(c.b(`Hushbook receipt: market ${r.market}, batch ${r.n}`) + c.d(`  header at inbox ${r.headerSeq}, settled by ${r.host} batch ${r.hostBatch}, state root ${short(r.header.stateRoot)}`));
+  console.log(c.b(`Hushbook receipt: market ${r.market}, batch ${r.n}`) + c.d(`  header at inbox ${r.headerSeq}, settled by ${r.host} batch ${r.consumedBy ?? r.hostBatch}${r.consumedBy !== undefined ? `, anchored by batch ${r.hostBatch}` : ""}, state root ${short(r.header.stateRoot)}`));
   console.log(`  verified against the chain: ${res.valid ? c.g("VALID") : c.r("NOT VALID")}`);
   for (const [k, ok] of Object.entries(res.checks)) console.log(`    ${ok ? c.g("✓") : c.r("✗")} ${k}`);
   console.log(c.d(`    host receipt: ${Object.entries(res.hostChecks).map(([k, ok]) => `${ok ? "✓" : "✗"} ${k}`).join("  ")}`));
