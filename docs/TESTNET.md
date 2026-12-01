@@ -35,3 +35,77 @@ Host rollup: **`setoff-1`** (based, qledger-v1). Market **`hb-1`**: *"Will QoreC
   improvement on his 0.45 limit.
 - The watchtower opened the same sealed orders, re-ran the engine and checked the header:
   `✓ batch 1 (inbox 2351..2354): 4 events replayed, roots match, signature valid`.
+
+## Run 2: receipt, withdrawals, own host batch, dishonest operator (1 Dec 2026)
+
+### Settlement receipt for batch 1
+
+`receipt 1` found that `setoff-1` host batch 116 consumed batch 1's header (inbox 2356) and that the host's creator
+anchored it. The receipt ([docs/receipts/receipt-hb-1-1.json](receipts/receipt-hb-1-1.json)) is **VALID**:
+`hostSettlement`, `inboxInclusion`, `postedByOperator`, `operatorSignature` and `noFraudAlert` all pass, as
+do the six host checks (`rollupLayerBinding`, `batchStateRoot`, `anchorOnChain`, `creatorAuthority`,
+`pqcSignature`, `chainBinding`). With one hex digit of the state root changed, `verify` says **NOT VALID**.
+
+### Withdrawals
+
+| # | Step | Block | Transaction |
+|---|---|---|---|
+| 1 | Ana's **sealed** withdrawal request (0.8 QOR, her whole free balance) | 11090811 | [93BC9BC7…EC38](https://dashboard.qorechain.io/explorer/tx/93BC9BC7FC73971C6C9CBCF39CB87899172BC3624D791A638D9E61E41994EC38) |
+| 2 | Ben's **sealed** withdrawal request (1.2 QOR) | 11090818 | [A4331DB7…AB0E](https://dashboard.qorechain.io/explorer/tx/A4331DB7B281273C9F7E44DFCD6D093B28896091E8F2E56898A9AC3191C7AB0E) |
+| 3 | Batch 2 sealed body (2 payouts) | 11090862 | [D2658448…91C3](https://dashboard.qorechain.io/explorer/tx/D2658448B92CDF0E4C340ADC474FD34341A946105A8B80AF6921D30342EB91C3) |
+| 4 | Batch 2 header: state root `b479156a…888a76`, ML-DSA-87 signed | 11090865 | [5C145D9B…CBD2](https://dashboard.qorechain.io/explorer/tx/5C145D9BBA79CC862F1CE1D690EB24BF12267F96D07C7D918FDB8DEF2400CBD2) |
+| 5 | Venue withdrawal 0.8 QOR to ana (qledger-v1, ML-DSA-44) | 11090868 | [DD1AC4F7…A613](https://dashboard.qorechain.io/explorer/tx/DD1AC4F72DB910263488D49149178687F58307A8F3F54E00C1954140A67FA613) |
+| 6 | Venue withdrawal 1.2 QOR to ben | 11090871 | [2B7641AB…3D6F](https://dashboard.qorechain.io/explorer/tx/2B7641ABB7176EFD4268805573FEC9A0B390CA3327BA21AB069A338DBC7C3D6F) |
+
+Watchtower: `✓ batch 2 (inbox 2355..2874): 2 events replayed, roots match, signature valid`.
+
+### Hushbook settles its own host batch
+
+`setoff-1` is based, so any account with a submitter bond can settle its next batch. Instead of waiting on the
+host's creator, the operator bonded and submitted host batch 132 itself, built from the same qledger-v1 replay
+the watchtower uses. The replay then re-checked it with every earlier host batch: **133 batches verified,
+0 mismatches**.
+
+| # | Step | Block | Transaction |
+|---|---|---|---|
+| 7 | Operator posts a 1,000 QOR submitter bond on `setoff-1` | 11092677 | [02FDC377…C1DB](https://dashboard.qorechain.io/explorer/tx/02FDC3773992DA3B70CA5DD69A1848D9510ACC75A9D6AFA8BFCF8C2420E4C1DB) |
+| 8 | Operator submits host batch 132: inbox 2863..2926, 64 entries, both withdrawals, state root `87234203…4a9b66` | 11092762 | [9F911F17…62DD](https://dashboard.qorechain.io/explorer/tx/9F911F17E11D86B3D3179BF0B1FA0B73750A5CA8BC22670FE37679FDD9D562DD) |
+| 9 | Ana claims 0.8 QOR on QoreChain (Merkle proof against host batch 132) | _pending: after the challenge window_ | |
+| 10 | Ben claims 1.2 QOR | _pending_ | |
+
+Only a rollup's creator can anchor a batch, so batch 132 settles and pays withdrawals but is unanchored. A
+receipt for a header that batch 132 consumed names the first anchored host batch at or after it
+(`consumedBy` / `hostBatch` in the receipt); based batches consume the inbox in order, so that anchor commits
+to batch 132 too.
+
+### A dishonest operator, caught
+
+Both traders deposited 1 QOR again and posted crossing orders. The operator then ran `match --skim 2`: it
+takes 2 ticks per share from the taker's price improvement and posts a header over that dishonest state.
+
+| # | Step | Block | Transaction |
+|---|---|---|---|
+| 11 | Ben deposits 1 QOR | 11090923 | [82871497…55D6](https://dashboard.qorechain.io/explorer/tx/828714978AB0F9245600043BAB976AEA4085FDFD5FE4CE9E6ADA9BF3094155D6) |
+| 12 | Ana's sealed order YES 1 @ 0.60, posted before her deposit landed: **rejected** in the batch (free balance 0) | 11090930 | [3BBE41A8…70DE](https://dashboard.qorechain.io/explorer/tx/3BBE41A82D6FE317B5E23BEDE8C96C0DC43169D73913FEB92F480C5D61AF70DE) |
+| 13 | Ben's sealed order NO 1 @ 0.45 (rests as a YES ask at 0.55) | 11090936 | [9982CAAA…B80C](https://dashboard.qorechain.io/explorer/tx/9982CAAA14B84A661D3E4F976E2419E534990DE1B92DCB6F816B41D1FADCB80C) |
+| 14 | Ana deposits 1 QOR | 11090951 | [5C7E227E…4445](https://dashboard.qorechain.io/explorer/tx/5C7E227E17310A3E17F7D80910882DCA92853561BFDA954777D49F354CAC4445) |
+| 15 | Ana's sealed order YES 1 @ 0.60 again: takes Ben's ask at 0.55 | 11090957 | [E908FEED…EB95](https://dashboard.qorechain.io/explorer/tx/E908FEEDA6A926AF9E76E026957D7E74FE0DE7C884C95B1DD6C97CF1D871EB95) |
+| 16 | Batch 3 sealed body, **skimming** 0.02 QOR from Ana's price improvement | 11091006 | [7FAB2E9D…513D](https://dashboard.qorechain.io/explorer/tx/7FAB2E9DD3911DE279724E4633B5FC252F2BE67659FA41BC94220B24C44F513D) |
+| 17 | Batch 3 header: state root `d37a431d…01bdaa`, ML-DSA-87 signed (a valid signature over a false state) | 11091009 | [100B35F3…AC55](https://dashboard.qorechain.io/explorer/tx/100B35F3523EFDF7A68B2AC064BF4573CF3A4C62CB10BCD21A7AC5C4019BAC55) |
+| 18 | Watchtower's **fraud alert** for batch 3, ML-DSA-87 signed (inbox 2892) | 11091065 | [69980842…5E01](https://dashboard.qorechain.io/explorer/tx/699808429796D43CBC4CDA3389D291884D1823DDAA002CC182714D0776175E01) |
+
+The watchtower's output:
+
+```
+✗ batch 3 is FRAUDULENT
+    state root d37a431d…01bdaa, honest replay gives 9f0294df…b37bdd
+    fills root fc09b08a…e071cb, honest replay gives de903163…ff592e
+    fill #2: operator says price 55 skim 20000; honest is price 55 skim 0
+FRAUD ALERT for batch 3, signed with ML-DSA-87
+```
+
+The signature alone proves nothing: the operator's ML-DSA-87 key signed a false state. Only the replay catches
+it. The alert is on chain, so a receipt for batch 3 fails its `noFraudAlert` check. The watchtower carries on
+from the honest state, not the operator's.
+
+_Pending: receipts for batches 2 and 3, once the host's creator anchors a batch at or after 132._

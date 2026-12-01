@@ -31,7 +31,9 @@ private sidechain:
    mismatch produces a signed **fraud alert** on chain naming the exact fill that differs.
 5. **Withdrawals.** Funds sit in the venue's qledger-v1 account on the host rollup. A withdrawal is a
    qledger-v1 withdrawal signed with the venue's ML-DSA-44 key; once the host batch is final, anyone
-   executes it on QoreChain with a Merkle proof.
+   executes it on QoreChain with a Merkle proof. The host is based, so Hushbook never waits on its creator:
+   with a submitter bond, the operator settles the host's next batch itself (`host-submit`), built from the
+   same qledger-v1 replay the watchtower uses to check every host batch.
 6. **Settlement receipt.** One JSON file proves a Hushbook batch is settled on QoreChain; verification
    re-reads everything from the chain and fails if one hex digit changes.
 
@@ -82,7 +84,15 @@ npx tsx src/cli.ts order ana yes 0.60 2
 npx tsx src/cli.ts order ben no 0.45 2
 npx tsx src/cli.ts match --once             # operator: one batch
 npx tsx src/cli.ts watch --once             # watchtower: verify it
+npx tsx src/cli.ts withdraw ana 0.8          # sealed withdrawal; the next batch pays it on the host
+npx tsx src/cli.ts host-bond 1000            # optional: bond, then settle the host batch yourself
+npx tsx src/cli.ts host-submit
+npx tsx src/cli.ts claim ana                 # after the host's challenge window: paid on QoreChain
+npx tsx src/cli.ts receipt 1                 # build and verify a settlement receipt
+npx tsx src/cli.ts verify ../docs/receipts/receipt-hb-1-1.json
 ```
+
+Every step of a real run, with explorer links, is in [docs/TESTNET.md](docs/TESTNET.md).
 
 Run `npx tsx src/cli.ts help` for every command.
 
