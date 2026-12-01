@@ -5,6 +5,8 @@
 
   <p><strong>A post-quantum private order book sidechain on QoreChain, with a watchtower that replays every batch.</strong></p>
 
+  <p><a href="https://github.com/1888-Labs/Hushbook/actions/workflows/ci.yml"><img src="https://github.com/1888-Labs/Hushbook/actions/workflows/ci.yml/badge.svg" alt="CI"></a></p>
+
   <p>ML-KEM-1024 sealed orders · ML-DSA-87 signed batches · replay fraud alerts · RDK host settlement</p>
 </div>
 
