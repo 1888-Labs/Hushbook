@@ -148,7 +148,7 @@ npx tsx src/cli.ts watch --once
 
 # Optional: build a receipt; it will fail the noFraudAlert check
 npx tsx src/cli.ts receipt <batch-number>
-npx tsx src/cli.ts verify ../docs/receipts/receipt-hb-1-<n>.json
+npx tsx src/cli.ts verify ../docs/receipts/receipt-<market>-<batch-number>.json   # path printed by the receipt command
 ```
 
 What you should see from the watchtower:

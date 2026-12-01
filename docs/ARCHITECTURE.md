@@ -14,7 +14,7 @@ the host while still being ordered and committed by QoreChain.
 
 ## Life of an order (condensed)
 
-1. **Seal** — Trader encrypts an intent (order / cancel / withdraw) with ML-KEM-1024 to the on-chain KEM keys of the operator and watchtowers. Plaintext is padded to a multiple of 256 bytes so ciphertext length leaks nothing.
+1. **Seal** — Trader encrypts an intent (order / cancel / withdraw) with ML-KEM-1024 to the on-chain KEM keys of the operator and watchtowers. Plaintext is padded to a multiple of 256 bytes, so an order, a cancel and a withdrawal all seal to the same length.
 2. **Post** — Sealed blob is written to the host's based inbox. The chain fixes its sequence number.
 3. **Match** — Operator decrypts the new range, feeds the events to the Rust engine in exact inbox order, and posts a public header (state root, fills root, range) signed with ML-DSA-87 plus a sealed body of the fills.
 4. **Replay** — Each watchtower decrypts the same range, runs the same engine, and compares roots. A mismatch produces a signed fraud alert that names the first differing fill.
@@ -22,7 +22,7 @@ the host while still being ordered and committed by QoreChain.
 
 ## Why the design works
 
-- **Privacy** comes from ML-KEM-1024 envelopes + fixed-length padding (public and validators see only ciphertext).
+- **Privacy** comes from ML-KEM-1024 envelopes + 256-byte padding (public and validators see only ciphertext).
 - **Ordering integrity** comes from the based inbox; the operator cannot reorder or front-run.
 - **Matching integrity** comes from deterministic replay, not from the operator's signature. A valid ML-DSA-87 signature over a false state is still caught.
 - **Settlement integrity** comes from qledger-v1 fraud proofs and the host's challenge window; Hushbook can even bond and submit host batches itself.
