@@ -17,6 +17,7 @@ import { headSequence, hushbookPosts, readEntries } from "./inbox.ts";
 import { rdk, rest } from "./keys.ts";
 import { operatorState } from "./operator.ts";
 import { c, market, short, writeJson } from "./post.ts";
+import { firstResult } from "./seq.ts";
 import { decode, verifySigned, type Header } from "./wire.ts";
 
 export interface HushbookReceipt {
@@ -52,16 +53,14 @@ export async function buildReceipt(n: number): Promise<string> {
   const hb = batches.find((b) => b.inboxStart < h.seq && h.seq <= b.inboxEnd && !b.status.toUpperCase().includes("REJECT"));
   if (!hb) throw new Error(`no host batch has consumed inbox entry ${h.seq} yet: wait for the host's next batch`);
   // The first anchored host batch at or after the one that consumed the header.
-  let hostReceipt: Awaited<ReturnType<typeof buildSettlementReceipt>> | undefined;
-  let anchored = Number(hb.batchIndex);
-  const later = batches.filter((b) => Number(b.batchIndex) >= anchored && !b.status.toUpperCase().includes("REJECT")).sort((a, b) => Number(a.batchIndex) - Number(b.batchIndex));
-  for (const b of later) {
-    hostReceipt = await buildSettlementReceipt(rdk, HOST, Number(b.batchIndex)).catch(() => undefined);
-    if (hostReceipt) {
-      anchored = Number(b.batchIndex);
-      break;
-    }
-  }
+  // Tried in order, so the receipt names the earliest anchor that commits to the header.
+  const later = batches.filter((b) => Number(b.batchIndex) >= Number(hb.batchIndex) && !b.status.toUpperCase().includes("REJECT")).sort((a, b) => Number(a.batchIndex) - Number(b.batchIndex));
+  const found = await firstResult(later, async (b) => {
+    const receipt = await buildSettlementReceipt(rdk, HOST, Number(b.batchIndex)).catch(() => undefined);
+    return receipt && { receipt, batch: Number(b.batchIndex) };
+  });
+  const hostReceipt = found?.receipt;
+  const anchored = found?.batch ?? Number(hb.batchIndex);
   if (!hostReceipt) throw new Error(`host batch ${hb.batchIndex} consumed inbox entry ${h.seq}, but no anchored host batch covers it yet (only the host's creator anchors): wait for its next batch`);
   const r: HushbookReceipt = {
     kind: "hushbook-settlement-receipt/v1", chainId: CHAIN_ID, host: HOST, market: g.market, operator: g.operator, members: g.members,
@@ -113,8 +112,11 @@ export async function verifyReceipt(r: HushbookReceipt) {
 const hex = (x: string | Uint8Array) => (typeof x === "string" ? x.replace(/^0x/, "").toLowerCase() : bytesToHex(x));
 
 export function printVerification(r: HushbookReceipt, res: Awaited<ReturnType<typeof verifyReceipt>>) {
-  console.log(c.b(`Hushbook receipt: market ${r.market}, batch ${r.n}`) + c.d(`  header at inbox ${r.headerSeq}, settled by ${r.host} batch ${r.consumedBy ?? r.hostBatch}${r.consumedBy !== undefined ? `, anchored by batch ${r.hostBatch}` : ""}, state root ${short(r.header.stateRoot)}`));
+  const anchoredBy = r.consumedBy === undefined ? "" : `, anchored by batch ${r.hostBatch}`;
+  const where = `  header at inbox ${r.headerSeq}, settled by ${r.host} batch ${r.consumedBy ?? r.hostBatch}${anchoredBy}, state root ${short(r.header.stateRoot)}`;
+  console.log(c.b(`Hushbook receipt: market ${r.market}, batch ${r.n}`) + c.d(where));
   console.log(`  verified against the chain: ${res.valid ? c.g("VALID") : c.r("NOT VALID")}`);
   for (const [k, ok] of Object.entries(res.checks)) console.log(`    ${ok ? c.g("✓") : c.r("✗")} ${k}`);
-  console.log(c.d(`    host receipt: ${Object.entries(res.hostChecks).map(([k, ok]) => `${ok ? "✓" : "✗"} ${k}`).join("  ")}`));
+  const hostChecks = Object.entries(res.hostChecks).map(([k, ok]) => (ok ? "✓ " : "✗ ") + k).join("  ");
+  console.log(c.d(`    host receipt: ${hostChecks}`));
 }

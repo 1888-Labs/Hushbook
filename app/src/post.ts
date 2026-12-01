@@ -5,6 +5,7 @@ import { decodeRdkTxError, type RdkTxClient } from "@qorechain/rdk";
 import { DIR, EXPLORER_TX, HOST, REST_NODES, RPC_NODES } from "./config.ts";
 import { connect, rest, type Role } from "./keys.ts";
 import { failoverFetch } from "./net.ts";
+import { firstResult, sleep } from "./seq.ts";
 import type { Genesis } from "./wire.ts";
 
 type DeliverTxResponse = Awaited<ReturnType<RdkTxClient["postRollupData"]>>;
@@ -24,7 +25,8 @@ export function check(res: DeliverTxResponse, what: string): DeliverTxResponse {
     const d = decodeRdkTxError({ code: res.code, codespace: (res as { codespace?: string }).codespace ?? "", rawLog: res.rawLog });
     throw new Error(`${what} refused: ${d.message} | ${res.rawLog ?? ""}`);
   }
-  console.log(`  ${c.g("ok")}  ${what}  ${c.d(`block ${res.height}  ${EXPLORER_TX}${res.transactionHash}`)}`);
+  const where = c.d(`block ${res.height}  ${EXPLORER_TX}${res.transactionHash}`);
+  console.log(`  ${c.g("ok")}  ${what}  ${where}`);
   return res;
 }
 
@@ -56,7 +58,6 @@ export async function client(role: Role) {
 // If not, the sequence is still free, so a retry through the other RPC node
 // can only take that same slot: the two can never both land.
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const LAND_WAIT_MS = Number(process.env.HUSHBOOK_LAND_WAIT_MS ?? 25_000);
 const SEND_ATTEMPTS = Number(process.env.HUSHBOOK_SEND_ATTEMPTS ?? 4);
 
@@ -95,35 +96,53 @@ export interface SendDeps<R> {
   sleep(ms: number): Promise<void>;
 }
 
+type Sent<R> = { res: R; late: boolean };
+
+/**
+ * After a network error on the broadcast with sequence `seq`: poll for up to
+ * `waitMs` for a transaction that used it. Returns that transaction, or whether
+ * the sequence was used by one that is not indexed yet.
+ */
+async function lookForLanding<R>(d: SendDeps<R>, seq: number, waitMs: number, pollMs: number): Promise<{ res?: R; used: boolean }> {
+  let used = false;
+  const polls = Array.from({ length: Math.ceil(waitMs / pollMs) }, (_, i) => i);
+  const res = await firstResult(polls, async () => {
+    await d.sleep(pollMs);
+    const r = await d.landed(seq).catch(() => undefined);
+    if (r) return r;
+    if (!used) used = (await d.sequence().catch(() => seq)) > seq;
+    return undefined;
+  });
+  if (res) return { res, used: true };
+  const last = await d.landed(seq).catch(() => undefined);
+  return { res: last, used };
+}
+
 /**
  * Broadcast at most once per account sequence. A network error is never retried
  * until the chain shows that the sequence noted before sending is still unused;
  * if it was used, that transaction is the result.
  */
-export async function sendSafely<R>(d: SendDeps<R>, opts: { attempts?: number; waitMs?: number; pollMs?: number } = {}): Promise<{ res: R; late: boolean }> {
+export async function sendSafely<R>(d: SendDeps<R>, opts: { attempts?: number; waitMs?: number; pollMs?: number } = {}): Promise<Sent<R>> {
   const attempts = opts.attempts ?? SEND_ATTEMPTS;
   const waitMs = opts.waitMs ?? LAND_WAIT_MS;
   const pollMs = opts.pollMs ?? 5000;
-  for (let attempt = 1; ; attempt++) {
+  // Bounded by `attempts`; each attempt waits for the previous one to be settled.
+  const attempt = async (n: number): Promise<Sent<R>> => {
     const seq = await d.sequence();
     try {
       return { res: await d.broadcast(), late: false };
     } catch (e) {
-      if (!isNetworkError(e) || attempt >= attempts) throw e;
+      if (!isNetworkError(e) || n >= attempts) throw e;
       d.log(`${(e as Error).message.split("\n")[0]}; looking for sequence ${seq} on chain`);
-      let used = false;
-      for (let waited = 0; waited < waitMs; waited += pollMs) {
-        await d.sleep(pollMs);
-        const r = await d.landed(seq).catch(() => undefined);
-        if (r) return { res: r, late: true };
-        if (!used) used = (await d.sequence().catch(() => seq)) > seq;
-      }
-      const r = await d.landed(seq).catch(() => undefined);
-      if (r) return { res: r, late: true };
-      if (used || (await d.sequence()) > seq) throw new Error(`sequence ${seq} was used but its transaction is not indexed yet: check the explorer before retrying`);
+      const found = await lookForLanding(d, seq, waitMs, pollMs);
+      if (found.res) return { res: found.res, late: true };
+      if (found.used || (await d.sequence()) > seq) throw new Error(`sequence ${seq} was used but its transaction is not indexed yet: check the explorer before retrying`);
       d.log(`not on chain; resending through ${d.failover()}`);
+      return attempt(n + 1);
     }
-  }
+  };
+  return attempt(1);
 }
 
 /** Sign and broadcast as `role` with `sendSafely`, then `check` the result. */
@@ -147,7 +166,8 @@ export async function send(role: Role, what: string, fn: (tx: Client["tx"]) => P
 
 /** Post bytes to the host inbox as `role`; returns the inbox sequence. */
 export async function post(role: Role, data: Uint8Array, what: string): Promise<{ seq: number; hash: string }> {
-  const res = await send(role, `${what} ${c.d(`(${data.length} B)`)}`, (tx) => tx.postRollupData({ rollupId: HOST, data }, { fee: "auto" }));
+  const size = c.d(`(${data.length} B)`);
+  const res = await send(role, `${what} ${size}`, (tx) => tx.postRollupData({ rollupId: HOST, data }, { fee: "auto" }));
   return { seq: postedSeq(res), hash: res.transactionHash };
 }
 

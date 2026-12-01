@@ -18,10 +18,13 @@ export interface Entry {
 
 // A small on-disk cache: entries never change once the chain has them.
 const CACHE = path.join(DIR, `inbox-${HOST}.json`);
-let cache: Record<string, { h: number; p: string; d: string }> | undefined;
-function loadCache() {
-  if (!cache) cache = existsSync(CACHE) ? JSON.parse(readFileSync(CACHE, "utf8")) : {};
-  return cache!;
+type CacheMap = Record<string, { h: number; p: string; d: string }>;
+let cache: CacheMap | undefined;
+function loadCache(): CacheMap {
+  if (cache) return cache;
+  const loaded: CacheMap = existsSync(CACHE) ? JSON.parse(readFileSync(CACHE, "utf8")) : {};
+  cache = loaded;
+  return loaded;
 }
 function saveCache() {
   if (cache) writeFileSync(CACHE, JSON.stringify(cache));
@@ -38,7 +41,7 @@ export async function readEntries(from: number, to: number): Promise<Entry[]> {
   if (missing.length) {
     // Fetch the smallest range covering the gap.
     const lo = missing[0]! - 1;
-    const hi = missing[missing.length - 1]!;
+    const hi = missing.at(-1)!;
     const accFrom = lo === 0 ? ZERO_ACC : (await rest.getPostedData(HOST, lo)).inboxAcc;
     const got = await fetchQledgerEntries(rest, { chainId: CHAIN_ID, rollupId: HOST, from: lo, to: hi, accFrom });
     got.forEach((e, i) => {
@@ -75,6 +78,50 @@ export function hushbookPosts(entries: Entry[]): Found[] {
 
 const isInt = (n: unknown, lo: number, hi: number) => typeof n === "number" && Number.isSafeInteger(n) && n >= lo && n <= hi;
 
+type Skipped = { seq: number; why: string };
+
+function depositEvent(entry: Entry, venue: string): EngineEvent | undefined {
+  const dep = decodeQledgerDeposit(entry.payload);
+  if (!dep || bytesToHex(dep.account) !== venue) return undefined;
+  return {
+    type: "deposit",
+    seq: entry.seq,
+    trader: entry.poster.slice("deposit:".length),
+    amount: Number(dep.amount),
+  };
+}
+
+function intentEvent(entry: Entry, intent: Intent): EngineEvent | undefined {
+  const trader = entry.poster;
+  if (intent.type === "order" && typeof intent.id === "string" && intent.id.length <= 32 &&
+      (intent.side === "yes" || intent.side === "no") && isInt(intent.price, 1, 99) && isInt(intent.size, 1, 1_000_000)) {
+    return { type: "order", seq: entry.seq, trader, id: intent.id, side: intent.side, price: intent.price, size: intent.size };
+  }
+  if (intent.type === "cancel" && typeof intent.id === "string") {
+    return { type: "cancel", seq: entry.seq, trader, id: intent.id };
+  }
+  if (intent.type === "withdraw" && isInt(intent.amount, 1, Number.MAX_SAFE_INTEGER)) {
+    return { type: "withdraw", seq: entry.seq, trader, amount: intent.amount };
+  }
+  if (intent.type === "resolve" && (intent.outcome === "yes" || intent.outcome === "no")) {
+    return { type: "resolve", seq: entry.seq, by: trader, outcome: intent.outcome };
+  }
+  return undefined;
+}
+
+function entryEvent(entry: Entry, g: Genesis, me: { address: string; kemSeed: string }): { event?: EngineEvent; skipped?: Skipped } {
+  if (entry.poster.startsWith("deposit:")) return { event: depositEvent(entry, g.venue) };
+  const decoded = decode(entry.payload);
+  if (!decoded || decoded.kind !== "sealed" || decoded.market !== g.market) return {};
+  try {
+    const intent = unseal<Intent>(decoded.envelope, me.address, me.kemSeed);
+    const event = intentEvent(entry, intent);
+    return event ? { event } : { skipped: { seq: entry.seq, why: "malformed intent" } };
+  } catch (err) {
+    return { skipped: { seq: entry.seq, why: `cannot open: ${(err as Error).message}` } };
+  }
+}
+
 /**
  * The engine events in a list of entries, as seen by `me` (the operator or a
  * watchtower, both envelope members). Deposits are host deposits into the
@@ -83,36 +130,11 @@ const isInt = (n: unknown, lo: number, hi: number) => typeof n === "number" && N
  */
 export function toEvents(entries: Entry[], g: Genesis, me: { address: string; kemSeed: string }) {
   const events: EngineEvent[] = [];
-  const skipped: { seq: number; why: string }[] = [];
+  const skipped: Skipped[] = [];
   for (const e of entries) {
-    if (e.poster.startsWith("deposit:")) {
-      const dep = decodeQledgerDeposit(e.payload);
-      if (dep && bytesToHex(dep.account) === g.venue) {
-        events.push({ type: "deposit", seq: e.seq, trader: e.poster.slice("deposit:".length), amount: Number(dep.amount) });
-      }
-      continue;
-    }
-    const d = decode(e.payload);
-    if (!d || d.kind !== "sealed" || d.market !== g.market) continue;
-    let it: Intent;
-    try {
-      it = unseal<Intent>(d.envelope, me.address, me.kemSeed);
-    } catch (err) {
-      skipped.push({ seq: e.seq, why: `cannot open: ${(err as Error).message}` });
-      continue;
-    }
-    const trader = e.poster;
-    if (it.type === "order" && typeof it.id === "string" && it.id.length <= 32 && (it.side === "yes" || it.side === "no") && isInt(it.price, 1, 99) && isInt(it.size, 1, 1_000_000)) {
-      events.push({ type: "order", seq: e.seq, trader, id: it.id, side: it.side, price: it.price, size: it.size });
-    } else if (it.type === "cancel" && typeof it.id === "string") {
-      events.push({ type: "cancel", seq: e.seq, trader, id: it.id });
-    } else if (it.type === "withdraw" && isInt(it.amount, 1, Number.MAX_SAFE_INTEGER)) {
-      events.push({ type: "withdraw", seq: e.seq, trader, amount: it.amount });
-    } else if (it.type === "resolve" && (it.outcome === "yes" || it.outcome === "no")) {
-      events.push({ type: "resolve", seq: e.seq, by: trader, outcome: it.outcome });
-    } else {
-      skipped.push({ seq: e.seq, why: "malformed intent" });
-    }
+    const result = entryEvent(e, g, me);
+    if (result.event) events.push(result.event);
+    if (result.skipped) skipped.push(result.skipped);
   }
   return { events, skipped };
 }

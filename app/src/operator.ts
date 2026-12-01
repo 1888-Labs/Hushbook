@@ -114,20 +114,23 @@ export async function matchOnce(opts: { skim?: number } = {}): Promise<boolean> 
   // signed with the venue's ML-DSA-44 key). The host batch that includes the
   // post makes it a withdrawal anyone can execute on QoreChain once final.
   const v = venue();
-  for (const p of res.payouts) {
+  await res.payouts.reduce(async (previous, p) => {
+    await previous;
     const t = signQledgerTx({ chainId: CHAIN_ID, rollupId: HOST, ...v, nonce: st.venueNonce, recipient: p.trader, amount: p.amount });
+    // cspell:disable-next-line
     const r = await post("operator", encodeQledgerTx(t), `venue withdrawal ${qor(p.amount)} to ${short(p.trader)}`);
     st.venueNonce += 1;
     st.payouts.push({ n, trader: p.trader, amount: p.amount, seq: r.seq, tx: r.hash });
     writeJson(STATE_FILE, st);
-  }
+  }, Promise.resolve());
   return true;
 }
 
 export function printBook(s: State | null) {
   if (!s) return console.log("  no batch yet");
   const m = s.market;
-  console.log(c.b(`${m.id}: ${m.question}`) + `  ${m.outcome ? c.g(`resolved ${m.outcome.toUpperCase()}`) : "open"}  pool ${qor(m.pool)}`);
+  const outcome = m.outcome ? c.g("resolved " + m.outcome.toUpperCase()) : "open";
+  console.log(c.b(`${m.id}: ${m.question}`) + `  ${outcome}  pool ${qor(m.pool)}`);
   console.log("  YES bids (BUY YES)            YES asks (BUY NO)");
   const rows = Math.max(s.bids.length, s.asks.length, 1);
   for (let i = 0; i < Math.min(rows, 10); i++) {

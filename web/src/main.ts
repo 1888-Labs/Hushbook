@@ -29,6 +29,11 @@ function shell(inner: string) {
   </div></footer>`;
 }
 
+function genesisBadge(ok: boolean | undefined) {
+  if (ok === undefined) return `<span class="warn">checking ML-DSA-87 signature…</span>`;
+  return ok ? `<span class="ok">✓ ML-DSA-87 signature verified</span>` : `<span class="bad">✗ signature invalid</span>`;
+}
+
 function hero(s?: Snapshot) {
   const g = s?.genesis;
   return `
@@ -47,7 +52,7 @@ function hero(s?: Snapshot) {
         <span>operator</span><span class="mono">${g ? esc(short(g.operator, 12)) : "…"}</span>
         <span>watchtowers</span><span class="mono">${g ? g.members.filter((m) => m !== g.operator).map((m) => esc(who(m))).join(", ") : "…"}</span>
         <span>host rollup</span><span class="mono">${HOST} · based · qledger-v1</span>
-        <span>genesis</span><span>${s ? (s.genesisOk === undefined ? `<span class="warn">checking ML-DSA-87 signature…</span>` : s.genesisOk ? `<span class="ok">✓ ML-DSA-87 signature verified</span>` : `<span class="bad">✗ signature invalid</span>`) : "…"} <span class="mono mute">· inbox ${GENESIS_SEQ}</span></span>
+        <span>genesis</span><span>${s ? genesisBadge(s.genesisOk) : "…"} <span class="mono mute">· inbox ${GENESIS_SEQ}</span></span>
       </div>
     </div>
   </div>`;
@@ -77,21 +82,40 @@ function stats(s: Snapshot) {
   </div>`;
 }
 
-const sigBadge = (ok: boolean | undefined, what: string) =>
-  ok === undefined ? `<span class="warn">… checking ${what}</span>` : ok ? `<span class="ok">✓ ${what}</span>` : `<span class="bad">✗ ${what}</span>`;
+function sigBadge(ok: boolean | undefined, what: string) {
+  if (ok === undefined) return `<span class="warn">… checking ${what}</span>`;
+  return ok ? `<span class="ok">✓ ${what}</span>` : `<span class="bad">✗ ${what}</span>`;
+}
 
 function hostLine(b: BatchView, verified: boolean) {
   if (!verified) return `<span class="warn">checking the host rollup…</span>`;
   if (!b.host) return `<span class="warn">waiting for a host batch to settle it</span>`;
   const st = b.host.status.toLowerCase();
-  const cls = st.includes("final") ? "ok" : st.includes("reject") ? "bad" : "warn";
+  let cls = "warn";
+  if (st.includes("final")) cls = "ok";
+  else if (st.includes("reject")) cls = "bad";
   return `settled by ${HOST} batch <b>${b.host.batchIndex}</b> · <span class="${cls}">${esc(st)}</span>`;
+}
+
+function fraudPanel(n: number, alert: NonNullable<BatchView["alert"]>) {
+  const fill = (x: unknown) => esc(JSON.stringify(x));
+  const a = alert.a;
+  const fills = a.claimedFill === undefined ? "" :
+    `<span>claimed fill</span><span class="mono">${fill(a.claimedFill)}</span><span>honest fill</span><span class="mono ok">${fill(a.honestFill)}</span>`;
+  return `<div class="diff">
+      <b class="bad">✗ ${esc(who(alert.by))} replayed batch ${n} and got different roots</b> <span class="mute mono">· alert at inbox ${alert.seq}</span> ${sigBadge(alert.sigOk, "watchtower's ML-DSA-87 signature")}
+      <div class="roots">
+        <span>operator says</span><span class="mono">${esc(a.claimedStateRoot)}</span>
+        <span>honest replay</span><span class="mono ok">${esc(a.honestStateRoot)}</span>
+        ${fills}
+      </div>
+      <div class="mute" style="margin-top:6px">The operator's signature is valid; it signed a false state. Only the replay catches it.</div>
+    </div>`;
 }
 
 function batchCard(b: BatchView, verified: boolean) {
   const h = b.header;
   const fraud = !!b.alert;
-  const fill = (x: unknown) => esc(JSON.stringify(x));
   return `<div class="batch ${fraud ? "fraud" : ""}">
     <div class="row">
       <h3>Batch ${h.n}</h3>
@@ -105,15 +129,7 @@ function batchCard(b: BatchView, verified: boolean) {
       <span>fills root</span><span class="mono">${esc(h.fillsRoot)}</span>
       <span>host</span><span>${hostLine(b, verified)}</span>
     </div>
-    ${fraud ? `<div class="diff">
-      <b class="bad">✗ ${esc(who(b.alert!.by))} replayed batch ${h.n} and got different roots</b> <span class="mute mono">· alert at inbox ${b.alert!.seq}</span> ${sigBadge(b.alert!.sigOk, "watchtower's ML-DSA-87 signature")}
-      <div class="roots">
-        <span>operator says</span><span class="mono">${esc(b.alert!.a.claimedStateRoot)}</span>
-        <span>honest replay</span><span class="mono ok">${esc(b.alert!.a.honestStateRoot)}</span>
-        ${b.alert!.a.claimedFill !== undefined ? `<span>claimed fill</span><span class="mono">${fill(b.alert!.a.claimedFill)}</span><span>honest fill</span><span class="mono ok">${fill(b.alert!.a.honestFill)}</span>` : ""}
-      </div>
-      <div class="mute" style="margin-top:6px">The operator's signature is valid; it signed a false state. Only the replay catches it.</div>
-    </div>` : ""}
+    ${b.alert ? fraudPanel(h.n, b.alert) : ""}
   </div>`;
 }
 
@@ -126,7 +142,8 @@ function feedRow(i: Item) {
   } else {
     const p = i.post;
     kind = p.kind;
-    const sig = i.sigOk === undefined ? "" : i.sigOk ? ` <span class="ok">✓ sig</span>` : ` <span class="bad">✗ sig</span>`;
+    let sig = "";
+    if (i.sigOk !== undefined) sig = i.sigOk ? ` <span class="ok">✓ sig</span>` : ` <span class="bad">✗ sig</span>`;
     if (p.kind === "sealed") what = `🔒 ${num(e.payload.length)} B of ML-KEM-1024 ciphertext for the operator and watchtower. Side, price and size are hidden.<div class="cipher">${esc(bytesHex(p.envelope, 72))}…</div>`;
     else if (p.kind === "body") what = `batch ${p.n} fills and payouts, sealed to the watchtowers (${num(e.payload.length)} B)`;
     else if (p.kind === "header") what = `batch ${p.json.n} header · state ${esc(short(p.json.stateRoot))} · ${p.json.fills} fills${sig}`;
@@ -184,7 +201,8 @@ function render(s: Snapshot) {
     document.querySelectorAll<HTMLButtonElement>("[data-wait]").forEach((b) => (b.disabled = true));
     return;
   }
-  document.getElementById("live")!.innerHTML = `<i></i>testnet · block ${num(s.height)} · inbox ${num(s.head)}${s.hostLatest ? ` · ${HOST} batch ${s.hostLatest.batchIndex}` : ""}`;
+  const hostNow = s.hostLatest ? ` · ${HOST} batch ${s.hostLatest.batchIndex}` : "";
+  document.getElementById("live")!.innerHTML = `<i></i>testnet · block ${num(s.height)} · inbox ${num(s.head)}${hostNow}`;
 
   receipts.forEach((r, idx) => {
     const card = document.getElementById(`rc-${idx}`)!;

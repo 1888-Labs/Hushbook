@@ -15,36 +15,39 @@ function rewrite(url: string, node: string): string {
   return url;
 }
 
+function prepareAttempt(attempt: number): string {
+  if (attempt === 0) return REST_NODES[0]!;
+  // The back-off itself is awaited in attemptRequest; this only counts it.
+  if (attempt % REST_NODES.length === 0) netStats.retries++;
+  else netStats.failovers++;
+  return REST_NODES[attempt % REST_NODES.length]!;
+}
+
+async function requestNode(url: string, node: string, init?: RequestInit): Promise<Response> {
+  netStats.requests++;
+  netStats.byNode[node] = (netStats.byNode[node] ?? 0) + 1;
+  const res = await fetch(rewrite(url, node), { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (res.status === 429 || res.status >= 500) throw new Error(`${node} answered ${res.status}`);
+  const body = await res.arrayBuffer();
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+}
+
 export const failoverFetch: typeof fetch = async (input, init) => {
-  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  let url: string;
+  if (typeof input === "string") url = input;
+  else if (input instanceof URL) url = input.href;
+  else url = input.url;
   if (!REST_NODES.some((n) => url.startsWith(n))) return fetch(input, init);
-  let last: unknown;
-  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    const node = REST_NODES[attempt % REST_NODES.length]!;
-    if (attempt > 0) {
-      if (attempt % REST_NODES.length === 0) {
-        netStats.retries++;
-        await sleep(500 * attempt);
-      } else netStats.failovers++;
-    }
-    netStats.requests++;
-    netStats.byNode[node] = (netStats.byNode[node] ?? 0) + 1;
+  const attemptRequest = async (attempt: number, last?: unknown): Promise<Response> => {
+    if (attempt >= ATTEMPTS) throw last instanceof Error ? last : new Error(String(last));
+    const node = prepareAttempt(attempt);
+    if (attempt > 0 && attempt % REST_NODES.length === 0) await sleep(500 * attempt);
     try {
-      // A node that has not answered within the timeout is treated as down.
-      const res = await fetch(rewrite(url, node), { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
-      if (res.status === 429 || res.status >= 500) {
-        last = new Error(`${node} answered ${res.status}`);
-        netStats.lastError = String((last as Error).message);
-        continue;
-      }
-      // Read the body here, so a connection dropped mid-response is retried
-      // on the other node instead of failing later in the caller.
-      const body = await res.arrayBuffer();
-      return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+      return await requestNode(url, node, init);
     } catch (e) {
-      last = e;
       netStats.lastError = `${node}: ${(e as Error).message}`;
+      return attemptRequest(attempt + 1, e);
     }
-  }
-  throw last instanceof Error ? last : new Error(String(last));
+  };
+  return attemptRequest(0);
 };

@@ -3,26 +3,37 @@
 import { bytesToHex, createRdkClient, decodeQledgerDeposit, fetchQledgerEntries, hexToBytes, inboxAccumulate, postedDataHash, verifySettlementReceipt } from "@qorechain/rdk";
 import { sha256 } from "@noble/hashes/sha256";
 import { decode, verifySigned, type Alert, type Decoded, type Genesis, type Header } from "../../app/src/wire.ts";
+import { sleep } from "../../app/src/seq.ts";
 import { CHAIN_ID, GENESIS_SEQ, HOST, MARKET, REST_NODES, RPC_NODES } from "./config.ts";
 
 // Reads fail over between the two public nodes, like the CLI does.
+const ATTEMPTS = REST_NODES.length * 3;
+
+function urlOf(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
 const failover: typeof fetch = async (input, init) => {
-  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const url = urlOf(input);
   const base = REST_NODES.find((n) => url.startsWith(n));
   if (!base) return fetch(input, init);
-  let last: unknown;
-  for (let i = 0; i < REST_NODES.length * 3; i++) {
+  const path = url.slice(base.length);
+  // Bounded by ATTEMPTS: try the next node after a short back-off.
+  const attempt = async (i: number): Promise<Response> => {
     const node = REST_NODES[i % REST_NODES.length]!;
     try {
-      const res = await fetch(node + url.slice(base.length), { ...init, signal: AbortSignal.timeout(20_000) });
+      const res = await fetch(node + path, { ...init, signal: AbortSignal.timeout(20_000) });
       if (res.status === 429 || res.status >= 500) throw new Error(`${node} answered ${res.status}`);
       return res;
     } catch (e) {
-      last = e;
-      await new Promise((r) => setTimeout(r, 300 * i));
+      if (i + 1 >= ATTEMPTS) throw e instanceof Error ? e : new Error(String(e));
+      await sleep(300 * i);
+      return attempt(i + 1);
     }
-  }
-  throw last instanceof Error ? last : new Error(String(last));
+  };
+  return attempt(0);
 };
 
 export const rdk = createRdkClient({ network: "testnet", endpoints: { rest: REST_NODES[0], rpc: RPC_NODES[0] }, fetch: failover });
@@ -185,37 +196,40 @@ export async function load(progress: (s: string) => void): Promise<Snapshot> {
 
 type ChainFacts = { latest: unknown; tip: number; listed: unknown[] };
 
-async function build(all: Entry[], head: number, chain: ChainFacts | undefined): Promise<Snapshot> {
-  const verified = !!chain;
-  const g0 = all[0] && decode(all[0].payload);
-  if (!g0 || g0.kind !== "genesis" || g0.json.market !== MARKET) throw new Error(`inbox entry ${GENESIS_SEQ} is not the ${MARKET} genesis`);
-  const genesis = g0.json;
-  const opKey = verified ? await pqcKey(genesis.operator) : undefined;
-  const genesisOk = opKey ? verifySigned(g0, opKey) && all[0]!.poster === genesis.operator : undefined;
+type Keys = { operator?: string; members: Map<string, string> };
 
-  const items: Item[] = [];
-  for (const e of all) {
-    if (e.poster.startsWith("deposit:")) {
-      const dep = decodeQledgerDeposit(e.payload);
-      if (dep && bytesToHex(dep.account) === genesis.venue) items.push({ type: "deposit", e, trader: e.poster.slice(8), amount: BigInt(dep.amount) });
-      continue;
-    }
-    const post = decode(e.payload);
-    if (!post) continue;
-    const m = post.kind === "sealed" || post.kind === "body" ? post.market : post.json.market;
-    if (m !== genesis.market) continue;
-    let sigOk: boolean | undefined;
-    if (verified && (post.kind === "header" || post.kind === "genesis")) sigOk = e.poster === genesis.operator && verifySigned(post, opKey!);
-    if (verified && post.kind === "alert") sigOk = genesis.members.includes(e.poster) && verifySigned(post, await pqcKey(e.poster));
-    items.push({ type: "post", e, post, sigOk });
+/** One inbox entry as the viewer shows it; undefined when it is not part of this market. */
+function toItem(e: Entry, genesis: Genesis, keys: Keys | undefined): Item | undefined {
+  if (e.poster.startsWith("deposit:")) {
+    const dep = decodeQledgerDeposit(e.payload);
+    return dep && bytesToHex(dep.account) === genesis.venue ? { type: "deposit", e, trader: e.poster.slice(8), amount: BigInt(dep.amount) } : undefined;
   }
+  const post = decode(e.payload);
+  if (!post) return undefined;
+  const m = post.kind === "sealed" || post.kind === "body" ? post.market : post.json.market;
+  if (m !== genesis.market) return undefined;
+  return { type: "post", e, post, sigOk: signatureOk(post, e.poster, genesis, keys) };
+}
 
-  const hostBatches = (chain?.listed ?? []).map((b) => toHost(b as Record<string, unknown>));
+/** Signed posts checked against the chain's PQC registry; undefined until the keys are read. */
+function signatureOk(post: Decoded, poster: string, genesis: Genesis, keys: Keys | undefined): boolean | undefined {
+  if (!keys?.operator) return undefined;
+  if (post.kind === "header" || post.kind === "genesis") return poster === genesis.operator && verifySigned(post, keys.operator);
+  if (post.kind === "alert") {
+    const key = keys.members.get(poster);
+    return !!key && genesis.members.includes(poster) && verifySigned(post, key);
+  }
+  return undefined;
+}
+
+/** Each header with its host settlement and, if a watchtower objected, its alert. */
+function batchesOf(items: Item[], hostBatches: HostBatch[]): BatchView[] {
   const batches: BatchView[] = [];
   for (const it of items) {
     if (it.type !== "post" || it.post.kind !== "header") continue;
-    const host = hostBatches.find((b) => b.inboxStart < it.e.seq && it.e.seq <= b.inboxEnd && !/REJECT/i.test(b.status));
-    batches.push({ header: it.post.json, seq: it.e.seq, height: it.e.height, sigOk: it.sigOk, host });
+    const seq = it.e.seq;
+    const host = hostBatches.find((b) => b.inboxStart < seq && seq <= b.inboxEnd && !/REJECT/i.test(b.status));
+    batches.push({ header: it.post.json, seq, height: it.e.height, sigOk: it.sigOk, host });
   }
   for (const it of items) {
     // Before verification an alert is shown as pending; after it, only a valid one counts.
@@ -224,10 +238,25 @@ async function build(all: Entry[], head: number, chain: ChainFacts | undefined):
     const b = batches.find((x) => x.header.n === a.n && x.seq === a.headerSeq);
     if (b && !b.alert) b.alert = { a, seq: it.e.seq, height: it.e.height, sigOk: it.sigOk, by: it.e.poster };
   }
+  return batches;
+}
 
-  const height = Number(chain?.tip || all[all.length - 1]?.height || 0);
+async function build(all: Entry[], head: number, chain: ChainFacts | undefined): Promise<Snapshot> {
+  const g0 = all[0] && decode(all[0].payload);
+  if (g0?.kind !== "genesis" || g0.json.market !== MARKET) throw new Error(`inbox entry ${GENESIS_SEQ} is not the ${MARKET} genesis`);
+  const genesis = g0.json;
+  // Keys are independent reads: fetch the operator's and every member's together.
+  let keys: Keys | undefined;
+  if (chain) {
+    const [operator, ...members] = await Promise.all([genesis.operator, ...genesis.members].map(pqcKey));
+    keys = { operator, members: new Map(genesis.members.map((m, i) => [m, members[i]!])) };
+  }
+  const genesisOk = keys?.operator ? verifySigned(g0, keys.operator) && all[0]!.poster === genesis.operator : undefined;
+  const items = all.map((e) => toItem(e, genesis, keys)).filter((x): x is Item => !!x);
+  const hostBatches = (chain?.listed ?? []).map((b) => toHost(b as Record<string, unknown>));
+  const height = Number(chain?.tip || all.at(-1)?.height || 0);
   const latest = chain?.latest ? toHost(chain.latest as Record<string, unknown>) : undefined;
-  return { verified, genesis, genesisOk, head, height, items, batches, hostBatches, hostLatest: latest };
+  return { verified: !!chain, genesis, genesisOk, head, height, items, batches: batchesOf(items, hostBatches), hostBatches, hostLatest: latest };
 }
 
 // ---------------------------------------------------------------------------
@@ -261,7 +290,8 @@ export async function verifyReceipt(r: Receipt, snap: Snapshot) {
   const cb = by === r.hostBatch ? hb : toHost((await rest.getBatch(r.host, by)) as unknown as Record<string, unknown>);
   const covered = cb.batchIndex === by && hb.batchIndex === r.hostBatch && by <= r.hostBatch && !/REJECT/i.test(cb.status) && !/REJECT/i.test(hb.status) &&
     cb.inboxStart < r.headerSeq && r.headerSeq <= cb.inboxEnd && hex(hb.stateRoot) === hex(String((r.hostReceipt as { stateRoot: string }).stateRoot));
-  checks.push(["inboxInclusion", covered, `inbox entry ${r.headerSeq} lies inside host batch ${by}${by !== r.hostBatch ? `, anchored by ${r.hostBatch}` : ""}`]);
+  const anchoredBy = by === r.hostBatch ? "" : `, anchored by ${r.hostBatch}`;
+  checks.push(["inboxInclusion", covered, `inbox entry ${r.headerSeq} lies inside host batch ${by}${anchoredBy}`]);
 
   const posted = await rest.getPostedData(r.host, r.headerSeq).catch(() => undefined);
   let bytes: Uint8Array;

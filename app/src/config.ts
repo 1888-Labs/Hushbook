@@ -1,8 +1,15 @@
 // Network, host rollup and file locations. Every value can be overridden from
 // the environment so the same code runs against another host rollup.
+import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+// Optional settings from app/.env (see app/.env.example). Variables already set
+// in the shell win over the file. Every module that reads HUSHBOOK_* imports
+// this one first, so the file is loaded before any of them is read.
+const ENV_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.env");
+if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 
 export const CHAIN_ID = "qorechain-diana";
 

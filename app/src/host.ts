@@ -9,6 +9,7 @@ import {
 import { CHAIN_ID, HOST } from "./config.ts";
 import { load, rest, type Role } from "./keys.ts";
 import { c, qor, readJson, send, short, writeJson } from "./post.ts";
+import { inOrder } from "./seq.ts";
 
 interface HostReplay {
   host: string;
@@ -35,6 +36,32 @@ export function entriesFor<T>(all: T[], base: number, b: { inboxStart: number; i
   return all.slice(b.inboxStart - base, b.inboxEnd - base);
 }
 
+type HostBatchView = Awaited<ReturnType<typeof rest.listBatches>>[number];
+type QledgerInput = Awaited<ReturnType<typeof fetchQledgerEntries>>;
+
+/** Re-execute one host batch on the replayed ledger, compare its roots and move the replay past it. */
+function applyHostBatch(hs: HostReplay, b: HostBatchView, entries: QledgerInput, log: (s: string) => void) {
+  const ledger = new QledgerLedger();
+  for (const a of hs.accounts) ledger.set(hexToBytes(a.id), BigInt(a.balance), BigInt(a.nonce));
+  const r = executeQledger({ chainId: CHAIN_ID, rollupId: HOST }, ledger, entries);
+  const okState = hex(r.stateRoot) === hex(b.stateRoot);
+  const okW = r.withdrawals.length === 0 || hex(r.withdrawalsRoot) === hex(b.withdrawalsRoot);
+  if (okState && okW) {
+    hs.verified++;
+  } else {
+    const what = okState ? "withdrawals root differs" : `state root ${short(hex(b.stateRoot))}, replay gives ${short(hex(r.stateRoot))}`;
+    hs.mismatches.push({ batch: Number(b.batchIndex), what });
+    log(c.r(`  ✗ host batch ${b.batchIndex}: ${what} (challengeable while ${b.status})`));
+  }
+  if (r.withdrawals.length) {
+    hs.withdrawals[String(b.batchIndex)] = r.withdrawals.map((w) => ({ index: String(w.index), recipient: w.recipient, amount: String(w.amount) }));
+  }
+  hs.acc = bytesToHex(qledgerAccumulate({ chainId: CHAIN_ID, rollupId: HOST, from: b.inboxStart, accFrom: hs.acc, entries }));
+  hs.accounts = ledger.accounts().map((a) => ({ id: bytesToHex(a.id), balance: String(a.balance), nonce: String(a.nonce) }));
+  hs.consumed = b.inboxEnd;
+  hs.batch = Number(b.batchIndex);
+}
+
 export async function replayHost(log: (s: string) => void = console.log): Promise<HostReplay> {
   const hs = readJson<HostReplay>(FILE, fresh());
   const batches = (await rest.listBatches(HOST, { startIndex: hs.batch + 1 })).filter((b) => !isRejected(b.status)).sort((a, b) => Number(a.batchIndex) - Number(b.batchIndex));
@@ -51,28 +78,35 @@ export async function replayHost(log: (s: string) => void = console.log): Promis
       log(c.r(`  host batch ${b.batchIndex}: starts at ${b.inboxStart}, but the replay is at ${hs.consumed}`));
       break;
     }
-    const entries = entriesFor(all, base, b);
-    const ledger = new QledgerLedger();
-    for (const a of hs.accounts) ledger.set(hexToBytes(a.id), BigInt(a.balance), BigInt(a.nonce));
-    const r = executeQledger({ chainId: CHAIN_ID, rollupId: HOST }, ledger, entries);
-    const okState = hex(r.stateRoot) === hex(b.stateRoot);
-    const okW = r.withdrawals.length === 0 || hex(r.withdrawalsRoot) === hex(b.withdrawalsRoot);
-    if (!okState || !okW) {
-      const what = !okState ? `state root ${short(hex(b.stateRoot))}, replay gives ${short(hex(r.stateRoot))}` : "withdrawals root differs";
-      hs.mismatches.push({ batch: Number(b.batchIndex), what });
-      log(c.r(`  ✗ host batch ${b.batchIndex}: ${what} (challengeable while ${b.status})`));
-    } else hs.verified++;
-    if (r.withdrawals.length) {
-      hs.withdrawals[String(b.batchIndex)] = r.withdrawals.map((w) => ({ index: String(w.index), recipient: w.recipient, amount: String(w.amount) }));
-    }
-    hs.acc = bytesToHex(qledgerAccumulate({ chainId: CHAIN_ID, rollupId: HOST, from: b.inboxStart, accFrom: hs.acc, entries }));
-    hs.accounts = ledger.accounts().map((a) => ({ id: bytesToHex(a.id), balance: String(a.balance), nonce: String(a.nonce) }));
-    hs.consumed = b.inboxEnd;
-    hs.batch = Number(b.batchIndex);
+    applyHostBatch(hs, b, entriesFor(all, base, b), log);
     writeJson(FILE, hs);
   }
   if (batches.length) log(`  host ${HOST}: replayed to batch ${hs.batch} (inbox ${hs.consumed}), ${hs.verified} batches verified, ${hs.mismatches.length} mismatches`);
   return hs;
+}
+
+type HostWithdrawal = HostReplay["withdrawals"][string][number];
+
+/** The withdrawals paid to `me` in the replayed host batches, with their place in each batch's list. */
+function withdrawalsTo(hs: HostReplay, me: string) {
+  return Object.entries(hs.withdrawals).flatMap(([batch, ws]) =>
+    ws.flatMap((w, i) => (w.recipient === me ? [{ batch: Number(batch), list: ws, i, w, key: `${batch}:${w.index}` }] : [])));
+}
+
+/** Execute one withdrawal on QoreChain with its Merkle proof against `batch`. */
+async function payOut(role: Role, me: string, batch: number, list: HostWithdrawal[], i: number) {
+  const w = list[i]!;
+  const leaves = list.map((x) => ({ index: BigInt(x.index), recipient: x.recipient, amount: BigInt(x.amount) }));
+  const proof = qledgerWithdrawalProof(CHAIN_ID, HOST, leaves, i);
+  const before = BigInt(await rest.getBalance(me));
+  try {
+    await send(role, `withdrawal #${w.index}: ${qor(w.amount)} paid on QoreChain (Merkle proof of ${proof.length} hashes against host batch ${batch})`, (tx) =>
+      tx.executeWithdrawal({ rollupId: HOST, batchIndex: batch, withdrawalIndex: BigInt(w.index), recipient: me, denom: "uqor", amount: BigInt(w.amount), proof }, { fee: "auto" }));
+    const after = BigInt(await rest.getBalance(me));
+    console.log(`  ${role} on QoreChain: ${qor(before)} -> ${qor(after)} ${c.d("(fee paid by the same account)")}`);
+  } catch (e) {
+    console.log(c.y(`  withdrawal #${w.index}: ${(e as Error).message.split("\n")[0]}`));
+  }
 }
 
 /** Execute every finalized withdrawal paid to `role`, with its Merkle proof. */
@@ -80,35 +114,24 @@ export async function claim(role: Role) {
   const me = load(role).address;
   const hs = await replayHost();
   const done = readJson<string[]>(`claimed-${role}.json`, []);
-  let found = 0;
-  for (const [batch, ws] of Object.entries(hs.withdrawals)) {
-    for (let i = 0; i < ws.length; i++) {
-      const w = ws[i]!;
-      if (w.recipient !== me) continue;
-      found++;
-      const key = `${batch}:${w.index}`;
-      if (done.includes(key)) continue;
-      const b = await rest.getBatch(HOST, Number(batch));
-      if (!isFinal(b.status)) {
-        console.log(c.y(`  withdrawal #${w.index} (${qor(w.amount)}) is in host batch ${batch}, ${b.status}: payable after the challenge window`));
-        continue;
-      }
-      const list = ws.map((x) => ({ index: BigInt(x.index), recipient: x.recipient, amount: BigInt(x.amount) }));
-      const proof = qledgerWithdrawalProof(CHAIN_ID, HOST, list, i);
-      const before = BigInt(await rest.getBalance(me));
-      try {
-        await send(role, `withdrawal #${w.index}: ${qor(w.amount)} paid on QoreChain (Merkle proof of ${proof.length} hashes against host batch ${batch})`, (tx) =>
-          tx.executeWithdrawal({ rollupId: HOST, batchIndex: Number(batch), withdrawalIndex: BigInt(w.index), recipient: me, denom: "uqor", amount: BigInt(w.amount), proof }, { fee: "auto" }));
-        const after = BigInt(await rest.getBalance(me));
-        console.log(`  ${role} on QoreChain: ${qor(before)} -> ${qor(after)} ${c.d("(fee paid by the same account)")}`);
-      } catch (e) {
-        console.log(c.y(`  withdrawal #${w.index}: ${(e as Error).message.split("\n")[0]}`));
-      }
-      done.push(key);
-      writeJson(`claimed-${role}.json`, done);
-    }
+  const mine = withdrawalsTo(hs, me);
+  if (!mine.length) {
+    console.log(c.y(`  no Hushbook withdrawal to ${role} has been settled by a host batch yet`));
+    return;
   }
-  if (!found) console.log(c.y(`  no Hushbook withdrawal to ${role} has been settled by a host batch yet`));
+  const todo = mine.filter((x) => !done.includes(x.key));
+  // Batch statuses are independent reads; fetch them together.
+  const batchNumbers = [...new Set(todo.map((x) => x.batch))];
+  const statuses = new Map(await Promise.all(batchNumbers.map(async (n) => [n, (await rest.getBatch(HOST, n)).status] as const)));
+  for (const x of todo.filter((t) => !isFinal(statuses.get(t.batch) ?? ""))) {
+    console.log(c.y(`  withdrawal #${x.w.index} (${qor(x.w.amount)}) is in host batch ${x.batch}, ${statuses.get(x.batch)}: payable after the challenge window`));
+  }
+  // Every payout is a transaction from this one account: one at a time.
+  await inOrder(todo.filter((t) => isFinal(statuses.get(t.batch) ?? "")), async (x) => {
+    await payOut(role, me, x.batch, x.list, x.i);
+    done.push(x.key);
+    writeJson(`claimed-${role}.json`, done);
+  });
 }
 
 // The host is a based rollup: any account with a submitter bond may settle its

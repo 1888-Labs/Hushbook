@@ -9,8 +9,8 @@ import { c, qor, readJson, send } from "./post.ts";
 import { claim, hostBond, hostSubmit, hostUnbond, replayHost } from "./host.ts";
 import { buildReceipt, printVerification, verifyReceipt, type HushbookReceipt } from "./receipt.ts";
 import { watchOnce, watchState } from "./watchtower.ts";
+import { inOrder, repeat } from "./seq.ts";
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const toUqor = (s: string | undefined) => {
   const v = Math.round(Number(s) * 1e6);
   if (!Number.isFinite(v) || v <= 0) throw new Error(`not an amount: ${s}`);
@@ -35,21 +35,25 @@ const cmds: Record<string, (...a: string[]) => Promise<void>> = {
 
   async status() {
     console.log(c.b(`host rollup ${HOST}`));
-    for (const r of ROLES) {
+    const rows = await Promise.all(ROLES.map(async (r) => {
       const a = load(r);
       const [bal, pqc, kemKey] = await Promise.all([
         rest.getBalance(a.address),
         rest.getPqcAccount(a.address).then((p) => p.algorithmName || "yes").catch(() => ""),
         rest.getKemKey(a.address).catch(() => undefined),
       ]);
-      console.log(`  ${r.padEnd(11)} ${a.address}  ${qor(bal).padEnd(14)} ML-DSA-87 ${pqc ? c.g(pqc) : c.y("not yet")}  ML-KEM ${kemKey ? c.g("registered") : c.d("-")}`);
-    }
+      const pqcText = pqc ? c.g(pqc) : c.y("not yet");
+      const kemText = kemKey ? c.g("registered") : c.d("-");
+      return `  ${r.padEnd(11)} ${a.address}  ${qor(bal).padEnd(14)} ML-DSA-87 ${pqcText}  ML-KEM ${kemText}`;
+    }));
+    for (const row of rows) console.log(row);
     const st = operatorState();
     console.log(`  operator: ${st.n} batches, inbox cursor ${st.cursor}, ${st.payouts.length} payouts`);
     try {
       const ws = watchState();
       const bad = ws.verdicts.filter((v) => !v.ok).length;
-      console.log(`  watchtower: ${ws.n} batches checked, ${bad ? c.r(`${bad} fraudulent`) : c.g("0 fraudulent")}`);
+      const fraud = bad ? c.r(bad + " fraudulent") : c.g("0 fraudulent");
+      console.log(`  watchtower: ${ws.n} batches checked, ${fraud}`);
     } catch {
       /* no market yet */
     }
@@ -57,15 +61,16 @@ const cmds: Record<string, (...a: string[]) => Promise<void>> = {
 
   // Operator and watchtower publish their ML-KEM-1024 keys in the chain's KEM registry.
   async register() {
-    for (const r of ["operator", "watchtower"] as Role[]) {
-      const a = load(r);
-      const k = await rest.getKemKey(a.address).catch(() => undefined);
-      if (k) {
+    const members: Role[] = ["operator", "watchtower"];
+    const registered = await Promise.all(members.map((r) => rest.getKemKey(load(r).address).catch(() => undefined)));
+    await inOrder(members, async (r, i) => {
+      if (registered[i]) {
         console.log(`  ${r}: ML-KEM key already registered`);
-        continue;
+        return;
       }
+      const a = load(r);
       await send(r, `${r}: ML-KEM-1024 key registered`, (tx) => tx.registerKemKey({ publicKey: kem(a).publicKey }, { fee: "auto" }));
-    }
+    });
   },
 
   async genesis(...args) {
@@ -102,23 +107,20 @@ const cmds: Record<string, (...a: string[]) => Promise<void>> = {
     const skim = Number(flag(args, "--skim") ?? 0);
     const once = args.includes("--once");
     if (skim) console.log(c.r(`dishonest operator: skimming ${skim} tick(s) per share from takers' price improvement`));
-    for (;;) {
+    await repeat(async () => {
       const did = await matchOnce({ skim });
-      if (once) {
-        if (!did) console.log(c.d("nothing new for the market"));
-        return;
-      }
-      await sleep(did ? 1000 : 4000);
-    }
+      if (once && !did) console.log(c.d("nothing new for the market"));
+      if (once) return undefined;
+      return did ? 1000 : 4000;
+    });
   },
 
   async watch(...args) {
     const once = args.includes("--once");
-    for (;;) {
+    await repeat(async () => {
       await watchOnce();
-      if (once) return;
-      await sleep(4000);
-    }
+      return once ? undefined : 4000;
+    });
   },
 
   async book() {
