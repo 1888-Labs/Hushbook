@@ -73,6 +73,23 @@ export async function buildReceipt(n: number): Promise<string> {
   return name;
 }
 
+type BatchFacts = { batchIndex: number | bigint | string; inboxStart: number; inboxEnd: number; status: string; stateRoot: string };
+
+/**
+ * Whether host batch `cb` (the receipt's `consumedBy`, or `hostBatch`) consumed
+ * the header, and the anchored batch `hb` is that batch or a later one with the
+ * state root the host receipt proves. Pure, so it is tested offline.
+ */
+export function inboxCovered(r: Pick<HushbookReceipt, "hostBatch" | "consumedBy" | "headerSeq"> & { hostReceipt: { stateRoot: string } }, cb: BatchFacts, hb: BatchFacts): boolean {
+  const by = r.consumedBy ?? r.hostBatch;
+  return (
+    Number(cb.batchIndex) === by && Number(hb.batchIndex) === r.hostBatch && by <= r.hostBatch &&
+    !/REJECT/i.test(cb.status) && !/REJECT/i.test(hb.status) &&
+    cb.inboxStart < r.headerSeq && r.headerSeq <= cb.inboxEnd &&
+    hex(hb.stateRoot) === hex(r.hostReceipt.stateRoot)
+  );
+}
+
 export async function verifyReceipt(r: HushbookReceipt) {
   const checks: Record<string, boolean> = {};
   const v = await verifySettlementReceipt(r.hostReceipt, { client: rdk });
@@ -80,7 +97,7 @@ export async function verifyReceipt(r: HushbookReceipt) {
   const hb = await rest.getBatch(r.host, r.hostBatch);
   const by = r.consumedBy ?? r.hostBatch;
   const cb = by === r.hostBatch ? hb : await rest.getBatch(r.host, by);
-  checks.inboxInclusion = by <= r.hostBatch && !cb.status.toUpperCase().includes("REJECT") && cb.inboxStart < r.headerSeq && r.headerSeq <= cb.inboxEnd && hex(hb.stateRoot) === hex(r.hostReceipt.stateRoot);
+  checks.inboxInclusion = inboxCovered(r, cb, hb);
   const posted = await rest.getPostedData(r.host, r.headerSeq).catch(() => undefined);
   const bytes = hexToBytes(r.headerPost);
   checks.postedByOperator = !!posted && posted.poster === r.operator && hex(posted.dataHash) === bytesToHex(sha256(bytes));
