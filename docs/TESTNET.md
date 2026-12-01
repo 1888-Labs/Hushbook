@@ -70,8 +70,13 @@ the watchtower uses. The replay then re-checked it with every earlier host batch
 |---|---|---|---|
 | 7 | Operator posts a 1,000 QOR submitter bond on `setoff-1` | 11092677 | [02FDC377…C1DB](https://dashboard.qorechain.io/explorer/tx/02FDC3773992DA3B70CA5DD69A1848D9510ACC75A9D6AFA8BFCF8C2420E4C1DB) |
 | 8 | Operator submits host batch 132: inbox 2863..2926, 64 entries, both withdrawals, state root `87234203…4a9b66` | 11092762 | [9F911F17…62DD](https://dashboard.qorechain.io/explorer/tx/9F911F17E11D86B3D3179BF0B1FA0B73750A5CA8BC22670FE37679FDD9D562DD) |
-| 9 | Ana claims 0.8 QOR on QoreChain (Merkle proof against host batch 132) | _pending: after the challenge window_ | |
-| 10 | Ben claims 1.2 QOR | _pending_ | |
+| 9 | Host batch 132 **finalized** after its challenge window, unchallenged | 11095223 | |
+| 10 | Ana's 0.8 QOR paid on QoreChain (withdrawal #101, Merkle proof against host batch 132) | 11096495 | [3550EBBA…1CC4AE](https://dashboard.qorechain.io/explorer/tx/3550EBBA88CDC0D637208E92D343C60057FD3E9B6C232E8CE3962BD4951CC4AE) |
+| 11 | Ben's 1.2 QOR paid on QoreChain (withdrawal #102) | 11096497 | [2B5435C8…A779F4](https://dashboard.qorechain.io/explorer/tx/2B5435C80C9F51B173BCD35B547A2DF0560CE9C6BF34C17321245EC63FA779F4) |
+
+Execution is permissionless: once batch 132 was final, another account (`qor1svla8sel…3ys9k5`) executed both
+withdrawals before Hushbook's own `claim` ran. The chain paid each trader directly, and `claim` then reported
+`withdrawal already executed`, so nothing could be paid twice.
 
 Only a rollup's creator can anchor a batch, so batch 132 settles and pays withdrawals but is unanchored. A
 receipt for a header that batch 132 consumed names the first anchored host batch at or after it
@@ -85,14 +90,14 @@ takes 2 ticks per share from the taker's price improvement and posts a header ov
 
 | # | Step | Block | Transaction |
 |---|---|---|---|
-| 11 | Ben deposits 1 QOR | 11090923 | [82871497…55D6](https://dashboard.qorechain.io/explorer/tx/828714978AB0F9245600043BAB976AEA4085FDFD5FE4CE9E6ADA9BF3094155D6) |
-| 12 | Ana's sealed order YES 1 @ 0.60, posted before her deposit landed: **rejected** in the batch (free balance 0) | 11090930 | [3BBE41A8…70DE](https://dashboard.qorechain.io/explorer/tx/3BBE41A82D6FE317B5E23BEDE8C96C0DC43169D73913FEB92F480C5D61AF70DE) |
-| 13 | Ben's sealed order NO 1 @ 0.45 (rests as a YES ask at 0.55) | 11090936 | [9982CAAA…B80C](https://dashboard.qorechain.io/explorer/tx/9982CAAA14B84A661D3E4F976E2419E534990DE1B92DCB6F816B41D1FADCB80C) |
-| 14 | Ana deposits 1 QOR | 11090951 | [5C7E227E…4445](https://dashboard.qorechain.io/explorer/tx/5C7E227E17310A3E17F7D80910882DCA92853561BFDA954777D49F354CAC4445) |
-| 15 | Ana's sealed order YES 1 @ 0.60 again: takes Ben's ask at 0.55 | 11090957 | [E908FEED…EB95](https://dashboard.qorechain.io/explorer/tx/E908FEEDA6A926AF9E76E026957D7E74FE0DE7C884C95B1DD6C97CF1D871EB95) |
-| 16 | Batch 3 sealed body, **skimming** 0.02 QOR from Ana's price improvement | 11091006 | [7FAB2E9D…513D](https://dashboard.qorechain.io/explorer/tx/7FAB2E9DD3911DE279724E4633B5FC252F2BE67659FA41BC94220B24C44F513D) |
-| 17 | Batch 3 header: state root `d37a431d…01bdaa`, ML-DSA-87 signed (a valid signature over a false state) | 11091009 | [100B35F3…AC55](https://dashboard.qorechain.io/explorer/tx/100B35F3523EFDF7A68B2AC064BF4573CF3A4C62CB10BCD21A7AC5C4019BAC55) |
-| 18 | Watchtower's **fraud alert** for batch 3, ML-DSA-87 signed (inbox 2892) | 11091065 | [69980842…5E01](https://dashboard.qorechain.io/explorer/tx/699808429796D43CBC4CDA3389D291884D1823DDAA002CC182714D0776175E01) |
+| 12 | Ben deposits 1 QOR | 11090923 | [82871497…55D6](https://dashboard.qorechain.io/explorer/tx/828714978AB0F9245600043BAB976AEA4085FDFD5FE4CE9E6ADA9BF3094155D6) |
+| 13 | Ana's sealed order YES 1 @ 0.60, posted before her deposit landed: **rejected** in the batch (free balance 0) | 11090930 | [3BBE41A8…70DE](https://dashboard.qorechain.io/explorer/tx/3BBE41A82D6FE317B5E23BEDE8C96C0DC43169D73913FEB92F480C5D61AF70DE) |
+| 14 | Ben's sealed order NO 1 @ 0.45 (rests as a YES ask at 0.55) | 11090936 | [9982CAAA…B80C](https://dashboard.qorechain.io/explorer/tx/9982CAAA14B84A661D3E4F976E2419E534990DE1B92DCB6F816B41D1FADCB80C) |
+| 15 | Ana deposits 1 QOR | 11090951 | [5C7E227E…4445](https://dashboard.qorechain.io/explorer/tx/5C7E227E17310A3E17F7D80910882DCA92853561BFDA954777D49F354CAC4445) |
+| 16 | Ana's sealed order YES 1 @ 0.60 again: takes Ben's ask at 0.55 | 11090957 | [E908FEED…EB95](https://dashboard.qorechain.io/explorer/tx/E908FEEDA6A926AF9E76E026957D7E74FE0DE7C884C95B1DD6C97CF1D871EB95) |
+| 17 | Batch 3 sealed body, **skimming** 0.02 QOR from Ana's price improvement | 11091006 | [7FAB2E9D…513D](https://dashboard.qorechain.io/explorer/tx/7FAB2E9DD3911DE279724E4633B5FC252F2BE67659FA41BC94220B24C44F513D) |
+| 18 | Batch 3 header: state root `d37a431d…01bdaa`, ML-DSA-87 signed (a valid signature over a false state) | 11091009 | [100B35F3…AC55](https://dashboard.qorechain.io/explorer/tx/100B35F3523EFDF7A68B2AC064BF4573CF3A4C62CB10BCD21A7AC5C4019BAC55) |
+| 19 | Watchtower's **fraud alert** for batch 3, ML-DSA-87 signed (inbox 2892) | 11091065 | [69980842…5E01](https://dashboard.qorechain.io/explorer/tx/699808429796D43CBC4CDA3389D291884D1823DDAA002CC182714D0776175E01) |
 
 The watchtower's output:
 
@@ -108,4 +113,14 @@ The signature alone proves nothing: the operator's ML-DSA-87 key signed a false 
 it. The alert is on chain, so a receipt for batch 3 fails its `noFraudAlert` check. The watchtower carries on
 from the honest state, not the operator's.
 
-_Pending: receipts for batches 2 and 3, once the host's creator anchors a batch at or after 132._
+### Receipts for batches 2 and 3
+
+Both headers were consumed by host batch 132, and the host's creator anchored batch 133, which commits to 132.
+
+| Receipt | Result |
+|---|---|
+| [receipt-hb-1-2.json](receipts/receipt-hb-1-2.json) | **VALID**: settled by host batch 132, anchored by 133, every check passes |
+| [receipt-hb-1-3.json](receipts/receipt-hb-1-3.json) | **NOT VALID**: settled and anchored, signature valid, but `noFraudAlert` fails on the watchtower's alert |
+
+Batch 3 is settled on the host and correctly signed, yet its receipt is rejected: the receipt checks the
+replay's verdict, not just the operator's signature.
