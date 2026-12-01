@@ -27,3 +27,6 @@ claimed-*.json
 *.pem
 *.key
 *.seed
+
+# the viewer's public inbox snapshot (no keys; checked against the chain in the browser)
+!web/public/inbox-snapshot.json
