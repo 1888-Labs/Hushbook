@@ -32,6 +32,12 @@ const hex = (x: string | Uint8Array) => (typeof x === "string" ? x.replace(/^0x/
 export async function replayHost(log: (s: string) => void = console.log): Promise<HostReplay> {
   const hs = readJson<HostReplay>(FILE, fresh());
   const batches = (await rest.listBatches(HOST, { startIndex: hs.batch + 1 })).filter((b) => !isRejected(b.status)).sort((a, b) => Number(a.batchIndex) - Number(b.batchIndex));
+  // fetchQledgerEntries scans the rollup's whole transaction index on every
+  // call, so fetch the pending range once (checked against the accumulator at
+  // its end) and slice it per batch, instead of one scan per host batch.
+  const end = batches.filter((b) => Number(b.batchIndex) > hs.batch).reduce((m, b) => Math.max(m, b.inboxEnd), hs.consumed);
+  const base = hs.consumed;
+  const all = end > base ? await fetchQledgerEntries(rest, { chainId: CHAIN_ID, rollupId: HOST, from: base, to: end, accFrom: hs.acc }) : [];
   for (const b of batches) {
     if (Number(b.batchIndex) <= hs.batch) continue;
     if (b.inboxStart !== hs.consumed) {
@@ -39,7 +45,7 @@ export async function replayHost(log: (s: string) => void = console.log): Promis
       log(c.r(`  host batch ${b.batchIndex}: starts at ${b.inboxStart}, but the replay is at ${hs.consumed}`));
       break;
     }
-    const entries = await fetchQledgerEntries(rest, { chainId: CHAIN_ID, rollupId: HOST, from: b.inboxStart, to: b.inboxEnd, accFrom: hs.acc });
+    const entries = all.slice(b.inboxStart - base, b.inboxEnd - base);
     const ledger = new QledgerLedger();
     for (const a of hs.accounts) ledger.set(hexToBytes(a.id), BigInt(a.balance), BigInt(a.nonce));
     const r = executeQledger({ chainId: CHAIN_ID, rollupId: HOST }, ledger, entries);
