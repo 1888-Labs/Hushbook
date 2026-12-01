@@ -152,6 +152,8 @@ See [THREAT_MODEL.md](THREAT_MODEL.md) for the full analysis.
 | `app/` | TypeScript (`@qorechain/rdk`): keys, sealing, posting, matcher, watchtower, host replay, withdrawals and receipts. |
 | `web/` | The live viewer ([1888-labs.github.io/Hushbook](https://1888-labs.github.io/Hushbook/)): reads the chain from the browser, verifies signatures and receipts with the app's own wire format. |
 | `THREAT_MODEL.md` | What Hushbook protects, against whom, and what it does not. |
+| `docs/ARCHITECTURE.md` | Short component map and life-of-an-order. |
+| `docs/TESTNET.md` | Real testnet runs and how to reproduce the skim-and-alert path. |
 
 ## Quick start
 

@@ -124,3 +124,53 @@ Both headers were consumed by host batch 132, and the host's creator anchored ba
 
 Batch 3 is settled on the host and correctly signed, yet its receipt is rejected: the receipt checks the
 replay's verdict, not just the operator's signature.
+
+## Reproduce the skim-and-alert path yourself
+
+These commands assume you have already run `keys`, funded the four addresses from the faucet, and completed
+`register` + `genesis` (see the README quick start). They produce a dishonest batch and a watchtower fraud
+alert on testnet.
+
+```sh
+cd app
+
+# Fresh deposits and crossing orders
+npx tsx src/cli.ts deposit ana 1
+npx tsx src/cli.ts deposit ben 1
+npx tsx src/cli.ts order ana yes 0.60 1
+npx tsx src/cli.ts order ben no 0.45 1
+
+# Operator deliberately skims 2 ticks per share from price improvement
+npx tsx src/cli.ts match --once --skim 2
+
+# Watchtower replays, detects the mismatch and posts a signed fraud alert
+npx tsx src/cli.ts watch --once
+
+# Optional: build a receipt; it will fail the noFraudAlert check
+npx tsx src/cli.ts receipt <batch-number>
+npx tsx src/cli.ts verify ../docs/receipts/receipt-<market>-<batch-number>.json   # path printed by the receipt command
+```
+
+What you should see from the watchtower:
+
+```
+✗ batch N is FRAUDULENT
+    state root <operator>, honest replay gives <honest>
+    fills root <operator>, honest replay gives <honest>
+    fill #…: operator says … skim …; honest is … skim 0
+FRAUD ALERT for batch N, signed with ML-DSA-87
+```
+
+The operator's ML-DSA-87 signature on the header is still valid; only the deterministic replay proves the
+mismatch. That is the central security claim of Hushbook (see THREAT_MODEL.md, T5 and T8).
+
+## Offline verification (no network)
+
+```sh
+cd engine && cargo test
+cd ../app && npm ci && npx tsc --noEmit && npx tsx --test test/*.test.ts
+```
+
+The engine tests cover matching, conservation, determinism and the skim-induced root change. The app tests
+cover sealing, length hiding, domain-separated signatures, sendSafely, host replay and the watchtower header /
+root decision logic.
