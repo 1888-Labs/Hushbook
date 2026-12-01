@@ -13,6 +13,8 @@ protects.
 - `app/`: TypeScript on `@qorechain/rdk`. Wire format (`wire.ts`), inbox reading (`inbox.ts`), operator
   (`operator.ts`), watchtower (`watchtower.ts`), host replay and withdrawals (`host.ts`), receipts
   (`receipt.ts`), CLI (`cli.ts`).
+- `web/`: Vite + TypeScript live viewer, deployed to GitHub Pages. It imports `app/src/wire.ts` directly (the
+  Vite config swaps its `./config.ts` for `web/src/config.ts`), so keep `wire.ts` free of Node-only imports.
 
 ## Commands
 

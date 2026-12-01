@@ -7,6 +7,8 @@
 
   <p><a href="https://github.com/1888-Labs/Hushbook/actions/workflows/ci.yml"><img src="https://github.com/1888-Labs/Hushbook/actions/workflows/ci.yml/badge.svg" alt="CI"></a></p>
 
+  <p><a href="https://1888-labs.github.io/Hushbook/"><strong>Live demo: read Hushbook straight from QoreChain testnet →</strong></a></p>
+
   <p>ML-KEM-1024 sealed orders · ML-DSA-87 signed batches · replay fraud alerts · RDK host settlement</p>
 </div>
 
@@ -148,6 +150,7 @@ See [THREAT_MODEL.md](THREAT_MODEL.md) for the full analysis.
 |---|---|
 | `engine/` | Rust crate `hushbook-engine`: the order book, matching and state/fills Merkle roots. Used by the operator and the watchtower. |
 | `app/` | TypeScript (`@qorechain/rdk`): keys, sealing, posting, matcher, watchtower, host replay, withdrawals and receipts. |
+| `web/` | The live viewer ([1888-labs.github.io/Hushbook](https://1888-labs.github.io/Hushbook/)): reads the chain from the browser, verifies signatures and receipts with the app's own wire format. |
 | `THREAT_MODEL.md` | What Hushbook protects, against whom, and what it does not. |
 
 ## Quick start
