@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512" role="img" aria-label="Hushbook">
+  <title>Hushbook</title>
+  <!-- An order-book depth ladder: bids on the left, asks on the right, the book's spine in the middle.
+       The top rows are outlines (sealed orders), the bottom rows are filled (settled fills). -->
+  <rect width="120" height="120" rx="26" fill="#0D1117"/>
+  <rect x="58" y="24" width="4" height="74" rx="2" fill="#E9E5DC"/>
+  <g stroke-width="2.2" fill="none">
+    <rect x="45.1" y="27.1" width="9.8" height="7.8" rx="2.5" stroke="#3DDC97"/>
+    <rect x="65.1" y="27.1" width="9.8" height="7.8" rx="2.5" stroke="#A78BFA"/>
+    <rect x="37.1" y="40.1" width="17.8" height="7.8" rx="2.5" stroke="#3DDC97"/>
+    <rect x="65.1" y="40.1" width="17.8" height="7.8" rx="2.5" stroke="#A78BFA"/>
+  </g>
+  <rect x="28" y="53" width="27" height="10" rx="3" fill="#3DDC97"/>
+  <rect x="65" y="53" width="27" height="10" rx="3" fill="#A78BFA"/>
+  <rect x="20" y="66" width="35" height="10" rx="3" fill="#3DDC97"/>
+  <rect x="65" y="66" width="35" height="10" rx="3" fill="#A78BFA"/>
+  <rect x="20" y="85" width="80" height="4" rx="2" fill="#E9E5DC" opacity=".35"/>
+</svg>

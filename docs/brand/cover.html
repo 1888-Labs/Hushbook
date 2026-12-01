@@ -1,0 +1,39 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;500&display=block" rel="stylesheet">
+<style>
+*{margin:0;box-sizing:border-box}
+html,body{width:1600px;height:900px;overflow:hidden;background:#0D1117;color:#E9E5DC;font-family:'Space Grotesk',sans-serif}
+.cipher{position:absolute;inset:0;font:500 15px/22px 'JetBrains Mono',monospace;color:#E9E5DC;opacity:.055;word-break:break-all;padding:20px;
+ -webkit-mask-image:linear-gradient(90deg,transparent 0%,#000 55%,#000 100%)}
+.glow{position:absolute;right:-200px;top:-150px;width:900px;height:900px;border-radius:50%;
+ background:radial-gradient(circle,rgba(167,139,250,.18),transparent 65%)}
+.glow2{position:absolute;left:-250px;bottom:-350px;width:900px;height:900px;border-radius:50%;
+ background:radial-gradient(circle,rgba(61,220,151,.12),transparent 65%)}
+.wrap{position:absolute;left:120px;top:0;bottom:0;right:120px;display:flex;flex-direction:column;justify-content:center}
+.brand{display:flex;align-items:center;gap:36px}
+.brand img{width:168px;height:168px;border-radius:38px;box-shadow:0 0 0 1px rgba(233,229,220,.12),0 30px 80px rgba(0,0,0,.5)}
+h1{font-size:132px;font-weight:700;letter-spacing:-4px;line-height:1}
+.tag{margin-top:44px;font-size:44px;font-weight:500;line-height:1.2;max-width:1150px;color:#E9E5DC}
+.tag b{color:#3DDC97;font-weight:500}
+.chips{margin-top:52px;display:flex;gap:14px;flex-wrap:wrap}
+.chip{font:500 20px 'JetBrains Mono',monospace;padding:12px 18px;border-radius:12px;border:1.5px solid rgba(233,229,220,.22);background:rgba(13,17,23,.7)}
+.chip i{font-style:normal;color:#A78BFA}
+.foot{position:absolute;left:120px;bottom:56px;font:500 20px 'JetBrains Mono',monospace;color:rgba(233,229,220,.55)}
+</style></head><body>
+<div class="glow"></div><div class="glow2"></div>
+<div class="cipher" id="c"></div>
+<div class="wrap">
+  <div class="brand"><img src="logo.svg"><h1>Hushbook</h1></div>
+  <div class="tag">A <b>post-quantum private order book</b> on QoreChain, with a watchtower that replays every batch.</div>
+  <div class="chips">
+    <div class="chip"><i>ML-KEM-1024</i> sealed orders</div>
+    <div class="chip"><i>ML-DSA-87</i> signed batches</div>
+    <div class="chip"><i>replay</i> fraud alerts</div>
+    <div class="chip"><i>RDK</i> host settlement</div>
+  </div>
+</div>
+<div class="foot">QoreChain Developer Fest · Build Before Q-Day · Protocol Builders</div>
+<script>
+let s="",x=0x9e3779b9;for(let i=0;i<5200;i++){x^=x<<13;x^=x>>>17;x^=x<<5;s+="0123456789abcdef"[(x>>>0)&15]}
+document.getElementById("c").textContent=s;
+</script></body></html>

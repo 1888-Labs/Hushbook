@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/brand/logo.svg" width="112" alt="Hushbook logo"></p>
+
 # Hushbook
 
 **A post-quantum private order book sidechain on QoreChain, with a watchtower that replays every batch.**
