@@ -13,7 +13,7 @@
 import { buildSettlementReceipt, bytesToHex, hexToBytes, verifySettlementReceipt } from "@qorechain/rdk";
 import { sha256 } from "@noble/hashes/sha256";
 import { CHAIN_ID, HOST } from "./config.ts";
-import { headSequence, hushbookPosts, readEntries } from "./inbox.ts";
+import { headSequence, hushbookPosts, readEntries, type Found } from "./inbox.ts";
 import { rdk, rest } from "./keys.ts";
 import { operatorState } from "./operator.ts";
 import { c, market, short, writeJson } from "./post.ts";
@@ -75,6 +75,16 @@ export async function buildReceipt(n: number): Promise<string> {
 type BatchFacts = { batchIndex: number | bigint | string; inboxStart: number; inboxEnd: number; status: string; stateRoot: string };
 
 /**
+ * Whether a member posted a fraud alert for this receipt's market and batch.
+ * The caller passes only posts after the header (inbox `headerSeq+1` .. head),
+ * so an earlier alert cannot clear a later honest batch. Pure, so it is tested
+ * offline: a valid signature over a false state still fails the receipt.
+ */
+export function hasMemberFraudAlert(r: Pick<HushbookReceipt, "n" | "market" | "members">, later: Found[]): boolean {
+  return later.some((x) => x.post.kind === "alert" && r.members.includes(x.entry.poster) && x.post.json.n === r.n && x.post.json.market === r.market);
+}
+
+/**
  * Whether host batch `cb` (the receipt's `consumedBy`, or `hostBatch`) consumed
  * the header, and the anchored batch `hb` is that batch or a later one with the
  * state root the host receipt proves. Pure, so it is tested offline.
@@ -105,7 +115,7 @@ export async function verifyReceipt(r: HushbookReceipt) {
   checks.operatorSignature = !!d && d.kind === "header" && verifySigned(d, key) && JSON.stringify(d.json) === JSON.stringify(r.header) && r.header.n === r.n;
   const head = await headSequence();
   const later = hushbookPosts(await readEntries(r.headerSeq, head));
-  checks.noFraudAlert = !later.some((x) => x.post.kind === "alert" && r.members.includes(x.entry.poster) && x.post.json.n === r.n && x.post.json.market === r.market);
+  checks.noFraudAlert = !hasMemberFraudAlert(r, later);
   return { valid: Object.values(checks).every(Boolean), checks, hostChecks: v.checks };
 }
 
