@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import {
   QLEDGER_DEPOSIT_POSTER_PREFIX, QledgerLedger, bytesToHex, encodeQledgerDeposit, encodeQledgerTx, executeQledger,
   qledgerKeypairFromSeed, signQledgerTx, type QledgerEntry,
@@ -14,7 +15,6 @@ import { hushbookPosts, type Entry } from "../src/inbox.ts";
 import { isNetworkError, sendSafely, type SendDeps } from "../src/post.ts";
 import { hasMemberFraudAlert, inboxCovered } from "../src/receipt.ts";
 import { encodeSigned, type Alert, type Header } from "../src/wire.ts";
-import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 
 // ---- sendSafely --------------------------------------------------------------
 
@@ -173,9 +173,6 @@ test("a member fraud alert fails noFraudAlert; an outsider or another batch does
   // Batch 3 on testnet: settled and signed, but the watchtower's alert makes the receipt invalid.
   const caught = hushbookPosts([post(2892, WT, signed("alert", alert))]);
   assert.equal(hasMemberFraudAlert(receipt, caught), true, "member alert for this batch");
-  const checks = { hostSettlement: true, inboxInclusion: true, postedByOperator: true, operatorSignature: true, noFraudAlert: !hasMemberFraudAlert(receipt, caught) };
-  assert.equal(Object.values(checks).every(Boolean), false, "one failed check makes the receipt NOT VALID");
-  assert.equal(checks.noFraudAlert, false);
 
   assert.equal(hasMemberFraudAlert(receipt, hushbookPosts([post(2892, OUT, signed("alert", alert))])), false, "an outsider is not a member");
   assert.equal(hasMemberFraudAlert(receipt, hushbookPosts([post(2892, WT, signed("alert", { ...alert, n: 2 }))])), false, "alert for another batch");
