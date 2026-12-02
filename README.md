@@ -15,7 +15,7 @@
 Built for the [QoreChain Developer Fest](https://build.qorechain.io) (Build Before Q-Day), category **Protocol Builders**.
 Network: QoreChain testnet `qorechain-diana` only. Test QOR has no value.
 
-> Status: in active development during the fest (30 Nov – 2 Dec 2026).
+> Status: submitted to the fest (built 30 Nov – 2 Dec 2026). Every feature runs on testnet; see [docs/TESTNET.md](docs/TESTNET.md) for the recorded run.
 
 ## The problem
 
