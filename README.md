@@ -9,6 +9,8 @@
 
   <p><a href="https://1888-labs.github.io/Hushbook/"><strong>Live demo: read Hushbook straight from QoreChain testnet →</strong></a></p>
 
+  <p><a href="https://youtu.be/pwMN19wWzLA"><img src="docs/brand/thumbnail.png" width="640" alt="Watch the Hushbook demo video: caught on chain"></a><br><a href="https://youtu.be/pwMN19wWzLA"><strong>▶ Watch the demo video</strong></a></p>
+
   <p>ML-KEM-1024 sealed orders · ML-DSA-87 signed batches · replay fraud alerts · RDK host settlement</p>
 </div>
 
